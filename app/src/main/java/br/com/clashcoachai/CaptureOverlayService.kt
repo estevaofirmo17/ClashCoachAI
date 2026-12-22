@@ -53,7 +53,10 @@ class CaptureOverlayService : Service() {
     private var slot = 0
     private var card = 0
     private var frozen: IntArray? = null
-    private var learning = false
+    @Volatile private var learning = false
+    private val lastKnown = arrayOfNulls<String>(4)
+    private val lastKnownAt = LongArray(4)
+    private var latestImages: List<Bitmap> = emptyList()
     private var controls: LinearLayout? = null
     private var status: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -113,14 +116,24 @@ class CaptureOverlayService : Service() {
             try {
                 val bitmap = imageToBitmap(image)
                 if (bitmap != null) {
-                    val samples = try { (0..3).map { matcher.sample(bitmap, it) } } finally { bitmap.recycle() }
+                    val samples: List<IntArray>
+                    val labels: List<String>
+                    val images: List<Bitmap>
+                    try {
+                        samples = (0..3).map { matcher.sample(bitmap, it) }
+                        labels = if (learning) emptyList() else samples.mapIndexed { i, sample -> matcher.identify(bitmap,i,sample) }
+                        images = if (learning) (0..3).map { matcher.preview(bitmap,it) } else emptyList()
+                    } finally { bitmap.recycle() }
                     analyzedFrames++
                     val frameNumber = analyzedFrames
                     mainHandler.post {
                         latest = samples
                         latestAt = SystemClock.elapsedRealtime()
-                        if (learning) samples.forEachIndexed { i, sample -> previews.getOrNull(i)?.let { showSample(it, sample) } }
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.1\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + samples.mapIndexed { i, sample -> "${i+1}: ${matcher.identify(sample)}" }.joinToString("\n")
+                        if (learning && images.size == 4) {
+                            latestImages = images
+                            images.forEachIndexed { i, image -> previews.getOrNull(i)?.setImageBitmap(image) }
+                        }
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.2\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
@@ -158,6 +171,18 @@ class CaptureOverlayService : Service() {
         return cropped
     }
 
+    private fun stableLabel(slot: Int, label: String): String {
+        val now = SystemClock.elapsedRealtime()
+        if (!label.startsWith("Desconhecida") && !label.startsWith("Sem referência")) {
+            lastKnown[slot] = label.substringBefore(" (")
+            lastKnownAt[slot] = now
+            return label
+        }
+        val previous = lastKnown[slot]
+        if (previous != null && now-lastKnownAt[slot] <= 1400L) return "$previous (transição incerta)"
+        lastKnown[slot] = null
+        return label
+    }
     private fun showSample(view: ImageView, sample: IntArray) {
         val pixels = IntArray(144) { i -> android.graphics.Color.rgb(sample[i*3], sample[i*3+1], sample[i*3+2]) }
         val small = Bitmap.createBitmap(pixels, 12, 12, Bitmap.Config.ARGB_8888)
@@ -227,7 +252,7 @@ class CaptureOverlayService : Service() {
         button(group, "Posição 1") { b -> slot = (slot + 1) % 4; b.text = "Posição ${slot+1}"; frozen = null }
         button(group, "Congelar referência") {
             frozen = if (SystemClock.elapsedRealtime() - latestAt < 2500 && latestAt > geometryChangedAt + 800) latest.getOrNull(slot)?.copyOf() else null
-            frozen?.let { sample -> frozenPreview?.let { showSample(it, sample) } }
+            frozen?.let { sample -> frozenPreview?.let { view -> latestImages.getOrNull(slot)?.let { view.setImageBitmap(it) } ?: showSample(view, sample) } }
             status?.text = if (frozen != null) "Posição ${slot+1} congelada" else "Sem quadro recente"
         }
         frozenPreview = ImageView(this).apply { layoutParams = LinearLayout.LayoutParams((64*dp).toInt(), (64*dp).toInt()) }
