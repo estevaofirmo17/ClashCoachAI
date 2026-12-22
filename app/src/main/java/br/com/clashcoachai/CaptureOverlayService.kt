@@ -48,6 +48,7 @@ class CaptureOverlayService : Service() {
     private var windowManager: WindowManager? = null
     private val matcher by lazy { CardMatcher(this) }
     private val worker = HandlerThread("CardAnalysis")
+    private var arenaMap: ArenaMapView? = null
     private var panelRoot: LinearLayout? = null
     private var latest: List<IntArray> = emptyList()
     private var latestAt = 0L
@@ -133,11 +134,13 @@ class CaptureOverlayService : Service() {
                     val elixir: Int?
                     val arenaText: String
                     val opponentText: String
+                    val mapCells: IntArray
                     try {
                         elixir = opponent.own(bitmap, panelBounds) ?: readElixir(bitmap)
                         if (seenReplayGeneration != replayGeneration) { opponent.reset(); spendTracker.reset(); seenReplayGeneration = replayGeneration }
                         opponentText = if (replayMode) { val v = opponent.read(bitmap, panelBounds); "Rival (replay): " + (v?.let { String.format(java.util.Locale.US,"%.1f/10",it) } ?: "sem leitura") + "\n" + spendTracker.update(v, SystemClock.elapsedRealtime()) } else "Rival: ative replay"
                         arenaText = if (learning) { arena.reset(); "Arena: calibração" } else arena.analyze(bitmap, panelBounds)
+                        mapCells = arena.mapCells.copyOf()
                         samples = (0..3).map { matcher.sample(bitmap, it) }
                         labels = if (learning) emptyList() else samples.mapIndexed { i, sample -> matcher.identify(bitmap,i,sample) }
                         images = if (learning) (0..3).map { matcher.preview(bitmap,it) } else emptyList()
@@ -151,7 +154,8 @@ class CaptureOverlayService : Service() {
                             latestImages = images
                             images.forEachIndexed { i, image -> previews.getOrNull(i)?.setImageBitmap(image) }
                         }
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.4.4\n$arenaText\n$opponentText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
+                        if (!learning && replayMode) arenaMap?.update(mapCells)
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.5.0\n$arenaText\n$opponentText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
@@ -296,12 +300,22 @@ class CaptureOverlayService : Service() {
         }
         root.addView(body)
         body.addView(panel)
+        val map = ArenaMapView(this).apply { visibility = View.GONE }
+        arenaMap = map
+        body.addView(map, LinearLayout.LayoutParams((144*resources.displayMetrics.density).toInt(), (116*resources.displayMetrics.density).toInt()))
+        button(body, "Mapa: desligado") { b ->
+            val show = map.visibility != View.VISIBLE
+            map.visibility = if (show) View.VISIBLE else View.GONE
+            b.text = if (show) "Mapa: ligado" else "Mapa: desligado"
+            map.update(IntArray(48) { -1 })
+            root.post { clampPosition() }
+        }
         val opacity = SeekBar(this).apply {
             max=70; progress=prefs.getInt("opacity",70).coerceIn(0,70)
             contentDescription="Opacidade do painel"
         }
         body.addView(opacity)
-        button(body, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; b.text = if (replayMode) "Replay: ligado" else "Replay: desligado" }
+        button(body, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado" }
         root.alpha=(30+opacity.progress)/100f
         opacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { root.alpha=(30+value)/100f }

@@ -7,10 +7,11 @@ import java.util.Locale
 
 class ArenaActivityAnalyzer {
     private val side = 96
+    var mapCells = IntArray(48) { -1 }; private set
     private var previous: IntArray? = null
     private var previousValid: BooleanArray? = null
     private val smooth = DoubleArray(4) { -1.0 }
-    fun reset() { previous = null; previousValid = null; smooth.fill(-1.0) }
+    fun reset() { previous = null; previousValid = null; smooth.fill(-1.0); mapCells = IntArray(48) { -1 } }
     fun analyze(frame: Bitmap, overlay: Rect?): String {
         val w = frame.width; val h = frame.height
         val crop = Rect((w*.06f).toInt(), (h*.25f).toInt(), (w*.94f).toInt(), (h*.86f).toInt())
@@ -29,6 +30,7 @@ class ArenaActivityAnalyzer {
         previous = pixels; previousValid = valid
         if (old == null || oldValid == null) return "Arena: aguardando quadro"
         val count = IntArray(4); val changed = IntArray(4)
+        val cellCount = IntArray(48); val cellMotion = IntArray(48)
         val comparable = BooleanArray(pixels.size) { valid[it] && oldValid[it] }
         fun channel(c:Int, shift:Int) = (c shr shift) and 255
         // Remove common brightness/color shifts using median signed channel differences.
@@ -46,12 +48,15 @@ class ArenaActivityAnalyzer {
             val x=i%side; val y=i/side
             val q=(if(y<side/2) 0 else 2)+(if(x<side/2) 0 else 1)
             count[q]++
+            val cell = (y/12)*6 + x/16
+            cellCount[cell]++
             if(motion[i]) {
                 var neighbors=0
                 for(dy in -1..1) for(dx in -1..1) if(x+dx in 0 until side && y+dy in 0 until side && motion[(y+dy)*side+x+dx]) neighbors++
-                if(neighbors>=6) changed[q]++
+                if(neighbors>=6) { changed[q]++; cellMotion[cell]++ }
             }
         }
+        mapCells = IntArray(48) { i -> if(cellCount[i]<48) -1 else (100.0*cellMotion[i]/cellCount[i]).toInt() }
         fun label(q:Int):String {
             val coverage=100*count[q]/(side*side/4)
             if(coverage<8) { smooth[q]=-1.0; return "s/dados" }
