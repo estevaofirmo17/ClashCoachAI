@@ -23,6 +23,7 @@ import android.view.WindowManager
 import android.widget.TextView
 import android.widget.LinearLayout
 import android.widget.Button
+import android.widget.ImageView
 import android.os.HandlerThread
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
@@ -46,6 +47,9 @@ class CaptureOverlayService : Service() {
     private var panelRoot: LinearLayout? = null
     private var latest: List<IntArray> = emptyList()
     private var latestAt = 0L
+    private val previews = mutableListOf<ImageView>()
+    private var frozenPreview: ImageView? = null
+    private var geometryChangedAt = 0L
     private var slot = 0
     private var card = 0
     private var frozen: IntArray? = null
@@ -115,7 +119,8 @@ class CaptureOverlayService : Service() {
                     mainHandler.post {
                         latest = samples
                         latestAt = SystemClock.elapsedRealtime()
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.0\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + samples.mapIndexed { i, sample -> "${i+1}: ${matcher.identify(sample)}" }.joinToString("\n")
+                        if (learning) samples.forEachIndexed { i, sample -> previews.getOrNull(i)?.let { showSample(it, sample) } }
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.1\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + samples.mapIndexed { i, sample -> "${i+1}: ${matcher.identify(sample)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
@@ -153,6 +158,11 @@ class CaptureOverlayService : Service() {
         return cropped
     }
 
+    private fun showSample(view: ImageView, sample: IntArray) {
+        val pixels = IntArray(144) { i -> android.graphics.Color.rgb(sample[i*3], sample[i*3+1], sample[i*3+2]) }
+        val small = Bitmap.createBitmap(pixels, 12, 12, Bitmap.Config.ARGB_8888)
+        view.setImageBitmap(small)
+    }
     private fun showOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val panel = TextView(this).apply {
@@ -198,17 +208,37 @@ class CaptureOverlayService : Service() {
         val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
         controls = group
         root.addView(group)
+        val previewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        group.addView(previewRow)
+        val dp = resources.displayMetrics.density
+        repeat(4) { i ->
+            val image = ImageView(this).apply { layoutParams = LinearLayout.LayoutParams((48*dp).toInt(), (58*dp).toInt()); contentDescription = "Posição ${i+1}" }
+            previews.add(image); previewRow.addView(image)
+        }
+        fun adjust(label: String, minus: () -> Unit, plus: () -> Unit) {
+            val row = LinearLayout(this); group.addView(row)
+            fun changed() { frozen = null; geometryChangedAt = SystemClock.elapsedRealtime(); status?.text = "Aguarde a nova prévia" }
+            button(row, "$label -") { minus(); changed() }
+            button(row, "$label +") { plus(); changed() }
+        }
+        adjust("X", { matcher.offsetX = (matcher.offsetX - .01f).coerceAtLeast(-.14f) }, { matcher.offsetX = (matcher.offsetX + .01f).coerceAtMost(.30f) })
+        adjust("Y", { matcher.offsetY = (matcher.offsetY - .01f).coerceAtLeast(-.25f) }, { matcher.offsetY = (matcher.offsetY + .01f).coerceAtMost(.035f) })
+        adjust("Espaço", { matcher.spacing = (matcher.spacing - .01f).coerceAtLeast(.08f) }, { matcher.spacing = (matcher.spacing + .01f).coerceAtMost(.22f) })
         button(group, "Posição 1") { b -> slot = (slot + 1) % 4; b.text = "Posição ${slot+1}"; frozen = null }
         button(group, "Congelar referência") {
-            frozen = if (SystemClock.elapsedRealtime() - latestAt < 2500) latest.getOrNull(slot)?.copyOf() else null
+            frozen = if (SystemClock.elapsedRealtime() - latestAt < 2500 && latestAt > geometryChangedAt + 800) latest.getOrNull(slot)?.copyOf() else null
+            frozen?.let { sample -> frozenPreview?.let { showSample(it, sample) } }
             status?.text = if (frozen != null) "Posição ${slot+1} congelada" else "Sem quadro recente"
         }
+        frozenPreview = ImageView(this).apply { layoutParams = LinearLayout.LayoutParams((64*dp).toInt(), (64*dp).toInt()) }
+        group.addView(frozenPreview)
         button(group, matcher.names[0]) { b -> card = (card + 1) % matcher.names.size; b.text = matcher.names[card] }
         button(group, "Salvar referência") {
             val sample = frozen
             if (sample != null) { matcher.save(card, sample); frozen = null; status?.text = "Salvo: ${matcher.names[card]} (${matcher.count()}/8)" }
             else status?.text = "Congele a posição primeiro"
         }
+        button(group, "Limpar carta selecionada") { matcher.clear(card); frozen = null; status?.text = "Referências apagadas: ${matcher.names[card]}" }
         status = TextView(this).apply { setTextColor(0xFFFFFFFF.toInt()); textSize = 11f }
         group.addView(status)
         windowManager?.addView(root, params)
