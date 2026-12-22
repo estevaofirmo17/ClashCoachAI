@@ -65,6 +65,8 @@ class CaptureOverlayService : Service() {
     private var status: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val processing = AtomicBoolean(false)
+    private val arena = ArenaActivityAnalyzer()
+    @Volatile private var panelBounds: android.graphics.Rect? = null
     private var analyzedFrames = 0
     private var lastUiUpdate = 0L
     private var lastFrameProcessTime = 0L
@@ -124,8 +126,10 @@ class CaptureOverlayService : Service() {
                     val labels: List<String>
                     val images: List<Bitmap>
                     val elixir: Int?
+                    val arenaText: String
                     try {
                         elixir = readElixir(bitmap)
+                        arenaText = if (learning) { arena.reset(); "Arena: calibração" } else arena.analyze(bitmap, panelBounds)
                         samples = (0..3).map { matcher.sample(bitmap, it) }
                         labels = if (learning) emptyList() else samples.mapIndexed { i, sample -> matcher.identify(bitmap,i,sample) }
                         images = if (learning) (0..3).map { matcher.preview(bitmap,it) } else emptyList()
@@ -139,7 +143,7 @@ class CaptureOverlayService : Service() {
                             latestImages = images
                             images.forEachIndexed { i, image -> previews.getOrNull(i)?.setImageBitmap(image) }
                         }
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.3\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.4.1\n$arenaText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
@@ -337,6 +341,13 @@ class CaptureOverlayService : Service() {
         button(group, "Limpar carta selecionada") { matcher.clear(card); frozen = null; status?.text = "Referências apagadas: ${matcher.names[card]}" }
         status = TextView(this).apply { setTextColor(0xFFFFFFFF.toInt()); textSize = 11f }
         group.addView(status)
+        fun updateBounds() {
+            val location = IntArray(2)
+            root.getLocationOnScreen(location)
+            panelBounds = android.graphics.Rect(location[0], location[1], location[0]+root.width, location[1]+root.height)
+        }
+        root.viewTreeObserver.addOnGlobalLayoutListener { updateBounds() }
+        root.viewTreeObserver.addOnPreDrawListener { updateBounds(); true }
         windowManager?.addView(root, params)
         root.post { clampPosition() }
     }
