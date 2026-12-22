@@ -7,6 +7,8 @@ import kotlin.math.roundToInt
 
 /** Optical reading of the visible replay bars. Missing evidence is not zero. */
 class OpponentElixir {
+    private var anchor: Triple<Int,Int,Int>? = null
+    fun reset() { anchor = null }
     fun read(frame: Bitmap, overlay: Rect?): Double? = readBar(frame, overlay, true)
     fun own(frame: Bitmap, overlay: Rect?): Int? = readBar(frame, overlay, false)?.toInt()
 
@@ -37,14 +39,28 @@ class OpponentElixir {
             val value=((.105+.85*(last+1)/100-.09)/.87*10).coerceIn(0.0,10.0)
             candidates.add(y to value)
         }
-        if(candidates.size<3) return null
+        fun verifiedEmpty(): Double? {
+            val a = anchor ?: return null
+            if (!top || a.first != w || a.second != h) return null
+            val y = a.third
+            if (overlay != null && overlay.top < y+step*3 && overlay.bottom > y-step*3 && overlay.left < w*.97 && overlay.right > w*.09) return null
+            val rows = (-2..2).count { d ->
+                val yy = y+d*step
+                border(pixel(.965,yy)) && (0 until 100).count { i -> empty(pixel(.105+.85*(i+.5)/100,yy)) } >= 85 &&
+                    (0 until 100).count { i -> pink(pixel(.105+.85*(i+.5)/100,yy)) } <= 1
+            }
+            return if (rows >= 3) 0.0 else null
+        }
+        if(candidates.size<3) return verifiedEmpty()
         val groups=mutableListOf<MutableList<Pair<Int,Double>>>()
         for(c in candidates) { if(groups.isEmpty() || c.first-groups.last().last().first>step*2) groups.add(mutableListOf()); groups.last().add(c) }
         val group=groups.maxByOrNull{it.size} ?: return null
-        if(group.size<3) return null
+        if(group.size<3) return verifiedEmpty()
         val values=group.take(maxOf(3,group.size/2)).map{it.second}.sorted()
         val v=values[values.size/2]
         if(values.count{abs(it-v)<=.6}*4<values.size*3) return null
+        if(top && v>0.2) anchor=Triple(w,h,group[group.size/2].first)
+        if(v==0.0) return 0.0
         return (v+.08).coerceAtMost(10.0).let { if(it>=9.85) 10.0 else it }
     }
 }

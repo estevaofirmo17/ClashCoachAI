@@ -67,6 +67,9 @@ class CaptureOverlayService : Service() {
     private val processing = AtomicBoolean(false)
     private val arena = ArenaActivityAnalyzer()
     private val opponent = OpponentElixir()
+    private val spendTracker = ReplaySpendTracker()
+    @Volatile private var replayGeneration = 0
+    private var seenReplayGeneration = -1
     @Volatile private var replayMode = false
     @Volatile private var panelBounds: android.graphics.Rect? = null
     private var analyzedFrames = 0
@@ -132,7 +135,8 @@ class CaptureOverlayService : Service() {
                     val opponentText: String
                     try {
                         elixir = opponent.own(bitmap, panelBounds) ?: readElixir(bitmap)
-                        opponentText = if (replayMode) { val v = opponent.read(bitmap, panelBounds); "Rival (replay): " + (v?.let { String.format(java.util.Locale.US,"%.1f/10",it) } ?: "sem leitura") } else "Rival: ative replay"
+                        if (seenReplayGeneration != replayGeneration) { opponent.reset(); spendTracker.reset(); seenReplayGeneration = replayGeneration }
+                        opponentText = if (replayMode) { val v = opponent.read(bitmap, panelBounds); "Rival (replay): " + (v?.let { String.format(java.util.Locale.US,"%.1f/10",it) } ?: "sem leitura") + "\n" + spendTracker.update(v, SystemClock.elapsedRealtime()) } else "Rival: ative replay"
                         arenaText = if (learning) { arena.reset(); "Arena: calibração" } else arena.analyze(bitmap, panelBounds)
                         samples = (0..3).map { matcher.sample(bitmap, it) }
                         labels = if (learning) emptyList() else samples.mapIndexed { i, sample -> matcher.identify(bitmap,i,sample) }
@@ -147,7 +151,7 @@ class CaptureOverlayService : Service() {
                             latestImages = images
                             images.forEachIndexed { i, image -> previews.getOrNull(i)?.setImageBitmap(image) }
                         }
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.4.3\n$arenaText\n$opponentText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.4.4\n$arenaText\n$opponentText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
@@ -297,7 +301,7 @@ class CaptureOverlayService : Service() {
             contentDescription="Opacidade do painel"
         }
         body.addView(opacity)
-        button(body, "Replay: desligado") { b -> replayMode = !replayMode; b.text = if (replayMode) "Replay: ligado" else "Replay: desligado" }
+        button(body, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; b.text = if (replayMode) "Replay: ligado" else "Replay: desligado" }
         root.alpha=(30+opacity.progress)/100f
         opacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { root.alpha=(30+value)/100f }
