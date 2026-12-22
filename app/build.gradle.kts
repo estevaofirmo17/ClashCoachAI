@@ -15,7 +15,18 @@ android {
         versionName = "0.2.0"
     }
 
+    signingConfigs {
+        create("permanent") {
+            storeFile = file(System.getProperty("user.home") + "/.android/clashcoach.jks")
+            storePassword = System.getenv("CLASHCOACH_SIGN_PASSWORD")
+            keyAlias = "clashcoach"
+            keyPassword = System.getenv("CLASHCOACH_SIGN_PASSWORD")
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("permanent")
+        }
         release {
             isMinifyEnabled = false
         }
