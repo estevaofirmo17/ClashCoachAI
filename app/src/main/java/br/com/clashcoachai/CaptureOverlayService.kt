@@ -21,6 +21,10 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
+import android.widget.LinearLayout
+import android.widget.Button
+import android.os.HandlerThread
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -37,7 +41,17 @@ class CaptureOverlayService : Service() {
     private var imageReader: ImageReader? = null
     private var overlay: TextView? = null
     private var windowManager: WindowManager? = null
-    private val analyzer = HandRegionAnalyzer()
+    private val matcher by lazy { CardMatcher(this) }
+    private val worker = HandlerThread("CardAnalysis")
+    private var panelRoot: LinearLayout? = null
+    private var latest: List<IntArray> = emptyList()
+    private var latestAt = 0L
+    private var slot = 0
+    private var card = 0
+    private var frozen: IntArray? = null
+    private var learning = false
+    private var controls: LinearLayout? = null
+    private var status: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val processing = AtomicBoolean(false)
     private var analyzedFrames = 0
@@ -68,6 +82,7 @@ class CaptureOverlayService : Service() {
                 stopSelf()
             }
         }, mainHandler)
+        worker.start()
         startCapture()
         showOverlay()
         return START_NOT_STICKY
@@ -94,15 +109,13 @@ class CaptureOverlayService : Service() {
             try {
                 val bitmap = imageToBitmap(image)
                 if (bitmap != null) {
-                    val result = analyzer.analyze(bitmap)
+                    val samples = try { (0..3).map { matcher.sample(bitmap, it) } } finally { bitmap.recycle() }
                     analyzedFrames++
-                    bitmap.recycle()
-                    val now = System.currentTimeMillis()
-                    if (now - lastUiUpdate > 900) {
-                        lastUiUpdate = now
-                        mainHandler.post {
-                            overlay?.text = "CLASH COACH AI\nCaptura ativa\nQuadros analisados: $analyzedFrames\nMão: ${result.slotsFound}/4 regiões lidas\nIdentificação das cartas: próxima etapa"
-                        }
+                    val frameNumber = analyzedFrames
+                    mainHandler.post {
+                        latest = samples
+                        latestAt = SystemClock.elapsedRealtime()
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.0\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + samples.mapIndexed { i, sample -> "${i+1}: ${matcher.identify(sample)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
@@ -111,7 +124,7 @@ class CaptureOverlayService : Service() {
                 image.close()
                 processing.set(false)
             }
-        }, null)
+        }, Handler(worker.looper))
 
         virtualDisplay = projection?.createVirtualDisplay(
             "ClashCoachAI",
@@ -136,7 +149,7 @@ class CaptureOverlayService : Service() {
         buffer.rewind()
         padded.copyPixelsFromBuffer(buffer)
         val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
-        padded.recycle()
+        if (cropped !== padded) padded.recycle()
         return cropped
     }
 
@@ -168,7 +181,37 @@ class CaptureOverlayService : Service() {
             y = 180
         }
         overlay = panel
-        windowManager?.addView(panel, params)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xEE17251F.toInt()) }
+        panelRoot = root
+        root.addView(panel)
+        fun button(parent: LinearLayout, label: String, action: (Button) -> Unit): Button {
+            val b = Button(this).apply { text = label; textSize = 11f; setOnClickListener { action(this) } }
+            parent.addView(b)
+            return b
+        }
+        button(root, "Calibrar / fechar") {
+            learning = !learning
+            frozen = null
+            controls?.visibility = if (learning) android.view.View.VISIBLE else android.view.View.GONE
+            if (learning) overlay?.text = "Pause o replay. Escolha a posição e congele."
+        }
+        val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
+        controls = group
+        root.addView(group)
+        button(group, "Posição 1") { b -> slot = (slot + 1) % 4; b.text = "Posição ${slot+1}"; frozen = null }
+        button(group, "Congelar referência") {
+            frozen = if (SystemClock.elapsedRealtime() - latestAt < 2500) latest.getOrNull(slot)?.copyOf() else null
+            status?.text = if (frozen != null) "Posição ${slot+1} congelada" else "Sem quadro recente"
+        }
+        button(group, matcher.names[0]) { b -> card = (card + 1) % matcher.names.size; b.text = matcher.names[card] }
+        button(group, "Salvar referência") {
+            val sample = frozen
+            if (sample != null) { matcher.save(card, sample); frozen = null; status?.text = "Salvo: ${matcher.names[card]} (${matcher.count()}/8)" }
+            else status?.text = "Congele a posição primeiro"
+        }
+        status = TextView(this).apply { setTextColor(0xFFFFFFFF.toInt()); textSize = 11f }
+        group.addView(status)
+        windowManager?.addView(root, params)
     }
 
     private fun buildNotification(): Notification =
@@ -191,9 +234,10 @@ class CaptureOverlayService : Service() {
     }
 
     override fun onDestroy() {
-        overlay?.let { view -> runCatching { windowManager?.removeView(view) } }
+        panelRoot?.let { view -> runCatching { windowManager?.removeView(view) } }
         virtualDisplay?.release()
         imageReader?.close()
+        worker.quitSafely()
         projection?.stop()
         super.onDestroy()
     }
