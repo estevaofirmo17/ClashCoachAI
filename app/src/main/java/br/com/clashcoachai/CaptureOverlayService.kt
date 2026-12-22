@@ -45,6 +45,10 @@ class CaptureOverlayService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var overlay: TextView? = null
+    private var summary: TextView? = null
+    private var selectedTab = 0
+    private var tabText = arrayOf("Aguardando captura", "Aguardando captura", "Aguardando captura")
+    private var refreshPanel: (() -> Unit)? = null
     private var windowManager: WindowManager? = null
     private val matcher by lazy { CardMatcher(this) }
     private val worker = HandlerThread("CardAnalysis")
@@ -62,7 +66,7 @@ class CaptureOverlayService : Service() {
     private val lastKnown = arrayOfNulls<String>(4)
     private val lastKnownAt = LongArray(4)
     private var latestImages: List<Bitmap> = emptyList()
-    private var controls: LinearLayout? = null
+    private var controls: View? = null
     private var status: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val processing = AtomicBoolean(false)
@@ -155,7 +159,12 @@ class CaptureOverlayService : Service() {
                             images.forEachIndexed { i, image -> previews.getOrNull(i)?.setImageBitmap(image) }
                         }
                         if (!learning && replayMode) arenaMap?.update(mapCells)
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.5.0\n$arenaText\n$opponentText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
+                        if (!learning) {
+                            val cards = labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
+                            tabText = arrayOf(arenaText, opponentText + "\nSeu elixir: ${elixir ?: "?"}/10", "Refs: ${matcher.count()}/8\n" + cards)
+                            summary?.text = "Você: ${elixir ?: "?"}/10 | " + opponentText.substringBefore("\n").replace("Rival (replay):", "Rival:")
+                            refreshPanel?.invoke()
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -234,7 +243,7 @@ class CaptureOverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val panel = TextView(this).apply {
             text = "CLASH COACH AI\nCaptura ativa\nPreparando análise visual..."
-            textSize = 12f
+            textSize = 11f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundColor(0xDD17251F.toInt())
             setPadding(18, 14, 18, 14)
@@ -245,8 +254,10 @@ class CaptureOverlayService : Service() {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+        val density = resources.displayMetrics.density
+        val normalWidth = minOf((224*density).toInt(), (resources.displayMetrics.widthPixels*.68f).toInt())
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            normalWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -261,7 +272,7 @@ class CaptureOverlayService : Service() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xEE17251F.toInt()) }
         panelRoot = root
         fun button(parent: LinearLayout, label: String, action: (Button) -> Unit): Button {
-            val b = Button(this).apply { text = label; textSize = 11f; setOnClickListener { action(this) } }
+            val b = Button(this).apply { text = label; textSize = 10f; minHeight = 0; minimumHeight = 0; setPadding(4, 4, 4, 4); setOnClickListener { action(this) } }
             parent.addView(b)
             return b
         }
@@ -269,10 +280,10 @@ class CaptureOverlayService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(header)
         val handle = TextView(this).apply {
-            text = "↔ CC AI"; textSize = 13f; setTextColor(-1); setPadding(18,18,18,18)
+            text = "↔ CC AI 0.5.1"; textSize = 11f; setTextColor(-1); setPadding(18,18,18,18)
             contentDescription = "Segure e arraste para mover o painel"
         }
-        header.addView(handle)
+        header.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
         fun clampPosition() {
             val bounds = android.graphics.Point()
             @Suppress("DEPRECATION")
@@ -295,42 +306,59 @@ class CaptureOverlayService : Service() {
             val hide = body.visibility == View.VISIBLE
             if (hide) { learning=false; frozen=null; controls?.visibility=View.GONE }
             body.visibility = if (hide) View.GONE else View.VISIBLE
+            params.width = if (hide) WindowManager.LayoutParams.WRAP_CONTENT else normalWidth
+            refreshPanel?.invoke()
             b.text = if (hide) "+" else "−"
             root.post { clampPosition() }
         }
         root.addView(body)
-        body.addView(panel)
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        body.addView(tabs)
+        val tabButtons = mutableListOf<Button>()
         val map = ArenaMapView(this).apply { visibility = View.GONE }
         arenaMap = map
-        body.addView(map, LinearLayout.LayoutParams((144*resources.displayMetrics.density).toInt(), (116*resources.displayMetrics.density).toInt()))
-        button(body, "Mapa: desligado") { b ->
-            val show = map.visibility != View.VISIBLE
-            map.visibility = if (show) View.VISIBLE else View.GONE
-            b.text = if (show) "Mapa: ligado" else "Mapa: desligado"
-            map.update(IntArray(48) { -1 })
-            root.post { clampPosition() }
+        listOf("Arena", "Elixir", "Cartas").forEachIndexed { i, name ->
+            val b = button(tabs, name) { selectedTab = i; refreshPanel?.invoke(); root.post { clampPosition() } }
+            b.layoutParams = LinearLayout.LayoutParams(0, (36*density).toInt(), 1f)
+            tabButtons.add(b)
         }
+        body.addView(panel)
+        body.addView(map, LinearLayout.LayoutParams(-1, (100*density).toInt()))
+        summary = TextView(this).apply { textSize = 10f; setTextColor(-1); setPadding(8,4,8,4) }
+        body.addView(summary)
+        refreshPanel = {
+            if (!learning) panel.text = tabText[selectedTab]
+            map.visibility = if (!learning && selectedTab == 0 && replayMode) View.VISIBLE else View.GONE
+            tabButtons.forEachIndexed { i, b -> b.isSelected = i == selectedTab; b.alpha = if (i == selectedTab) 1f else .65f }
+        }
+        val settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        button(body, "Opções") { settings.visibility = if (settings.visibility == View.VISIBLE) View.GONE else View.VISIBLE; root.post { clampPosition() } }
+        body.addView(settings)
         val opacity = SeekBar(this).apply {
             max=70; progress=prefs.getInt("opacity",70).coerceIn(0,70)
             contentDescription="Opacidade do painel"
         }
-        body.addView(opacity)
-        button(body, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado" }
+        settings.addView(opacity)
+        button(settings, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado"; refreshPanel?.invoke(); root.post { clampPosition() } }
         root.alpha=(30+opacity.progress)/100f
         opacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { root.alpha=(30+value)/100f }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) { prefs.edit().putInt("opacity",opacity.progress).apply() }
         })
-        button(body, "Calibrar / fechar") {
+        button(settings, "Calibrar / fechar") {
             learning = !learning
             frozen = null
             controls?.visibility = if (learning) android.view.View.VISIBLE else android.view.View.GONE
             if (learning) overlay?.text = "Pause o replay. Escolha a posição e congele."
+            params.width = if (learning) minOf((300*density).toInt(), resources.displayMetrics.widthPixels) else normalWidth
+            refreshPanel?.invoke(); root.post { clampPosition() }
         }
-        val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
-        controls = group
-        body.addView(group)
+        val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.VISIBLE }
+
+        val calibrationScroll = android.widget.ScrollView(this).apply { addView(group); layoutParams = LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels*.35f).toInt()); visibility = View.GONE }
+        body.addView(calibrationScroll)
+        controls = calibrationScroll
         val previewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         group.addView(previewRow)
         val dp = resources.displayMetrics.density
@@ -372,6 +400,7 @@ class CaptureOverlayService : Service() {
         root.viewTreeObserver.addOnGlobalLayoutListener { updateBounds() }
         root.viewTreeObserver.addOnPreDrawListener { updateBounds(); true }
         windowManager?.addView(root, params)
+        refreshPanel?.invoke()
         root.post { clampPosition() }
     }
 

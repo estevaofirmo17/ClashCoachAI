@@ -11,8 +11,8 @@ android {
         applicationId = "br.com.clashcoachai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.5.0"
+        versionCode = 13
+        versionName = "0.5.1"
     }
 
     signingConfigs {
