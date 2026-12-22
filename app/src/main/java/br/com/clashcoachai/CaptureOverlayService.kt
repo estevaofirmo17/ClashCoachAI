@@ -19,6 +19,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.SeekBar
+import kotlin.math.abs
 import android.view.WindowManager
 import android.widget.TextView
 import android.widget.LinearLayout
@@ -119,7 +123,9 @@ class CaptureOverlayService : Service() {
                     val samples: List<IntArray>
                     val labels: List<String>
                     val images: List<Bitmap>
+                    val elixir: Int?
                     try {
+                        elixir = readElixir(bitmap)
                         samples = (0..3).map { matcher.sample(bitmap, it) }
                         labels = if (learning) emptyList() else samples.mapIndexed { i, sample -> matcher.identify(bitmap,i,sample) }
                         images = if (learning) (0..3).map { matcher.preview(bitmap,it) } else emptyList()
@@ -133,7 +139,7 @@ class CaptureOverlayService : Service() {
                             latestImages = images
                             images.forEachIndexed { i, image -> previews.getOrNull(i)?.setImageBitmap(image) }
                         }
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.2\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.3.3\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
@@ -154,6 +160,26 @@ class CaptureOverlayService : Service() {
             null,
             null
         )
+    }
+
+    // Barra inferior: estimativa por preenchimento magenta, baseada no layout de replay.
+    private fun readElixir(frame: Bitmap): Int? {
+        val w = frame.width; val h = frame.height
+        var best = -1
+        for (yf in listOf(.975f,.979f,.983f,.987f)) {
+            val y = (h*yf).toInt().coerceIn(0,h-1)
+            var filled = 0; var empty = 0; var gap = 0
+            for (i in 0 until 100) {
+                val x = (w*(.09f + .87f*(i+.5f)/100)).toInt().coerceIn(0,w-1)
+                val c = frame.getPixel(x,y)
+                val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+                val pink = r > 105 && b > 100 && r-g > 35 && b-g > 30
+                if (pink && gap < 4) { filled = i+1; gap = 0 }
+                else { gap++; if (r < 100 && g < 125 && b < 150) empty++ }
+            }
+            if (filled >= 4 && filled + empty >= 65) best = maxOf(best,filled)
+        }
+        return if (best < 0) null else (best/10).coerceIn(0,10)
     }
 
     private fun imageToBitmap(image: Image): Bitmap? {
@@ -211,20 +237,65 @@ class CaptureOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = 18
-            y = 180
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = getSharedPreferences("overlay_ui", MODE_PRIVATE).getInt("x", 18)
+            y = getSharedPreferences("overlay_ui", MODE_PRIVATE).getInt("y", 180)
         }
         overlay = panel
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xEE17251F.toInt()) }
         panelRoot = root
-        root.addView(panel)
         fun button(parent: LinearLayout, label: String, action: (Button) -> Unit): Button {
             val b = Button(this).apply { text = label; textSize = 11f; setOnClickListener { action(this) } }
             parent.addView(b)
             return b
         }
-        button(root, "Calibrar / fechar") {
+        val prefs = getSharedPreferences("overlay_ui", MODE_PRIVATE)
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(header)
+        val handle = TextView(this).apply {
+            text = "↔ CC AI"; textSize = 13f; setTextColor(-1); setPadding(18,18,18,18)
+            contentDescription = "Segure e arraste para mover o painel"
+        }
+        header.addView(handle)
+        fun clampPosition() {
+            val bounds = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            windowManager?.defaultDisplay?.getSize(bounds)
+            params.x = params.x.coerceIn(0, (bounds.x-root.width).coerceAtLeast(0))
+            params.y = params.y.coerceIn(0, (bounds.y-root.height).coerceAtLeast(0))
+            if (root.isAttachedToWindow) windowManager?.updateViewLayout(root,params)
+        }
+        var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f
+        handle.setOnTouchListener { _, event ->
+            when(event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { startX=params.x; startY=params.y; touchX=event.rawX; touchY=event.rawY; true }
+                MotionEvent.ACTION_MOVE -> { params.x=startX+(event.rawX-touchX).toInt(); params.y=startY+(event.rawY-touchY).toInt(); clampPosition(); true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { prefs.edit().putInt("x",params.x).putInt("y",params.y).apply(); true }
+                else -> false
+            }
+        }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        button(header, "−") { b ->
+            val hide = body.visibility == View.VISIBLE
+            if (hide) { learning=false; frozen=null; controls?.visibility=View.GONE }
+            body.visibility = if (hide) View.GONE else View.VISIBLE
+            b.text = if (hide) "+" else "−"
+            root.post { clampPosition() }
+        }
+        root.addView(body)
+        body.addView(panel)
+        val opacity = SeekBar(this).apply {
+            max=70; progress=prefs.getInt("opacity",70).coerceIn(0,70)
+            contentDescription="Opacidade do painel"
+        }
+        body.addView(opacity)
+        root.alpha=(30+opacity.progress)/100f
+        opacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { root.alpha=(30+value)/100f }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) { prefs.edit().putInt("opacity",opacity.progress).apply() }
+        })
+        button(body, "Calibrar / fechar") {
             learning = !learning
             frozen = null
             controls?.visibility = if (learning) android.view.View.VISIBLE else android.view.View.GONE
@@ -232,7 +303,7 @@ class CaptureOverlayService : Service() {
         }
         val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
         controls = group
-        root.addView(group)
+        body.addView(group)
         val previewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         group.addView(previewRow)
         val dp = resources.displayMetrics.density
@@ -267,6 +338,7 @@ class CaptureOverlayService : Service() {
         status = TextView(this).apply { setTextColor(0xFFFFFFFF.toInt()); textSize = 11f }
         group.addView(status)
         windowManager?.addView(root, params)
+        root.post { clampPosition() }
     }
 
     private fun buildNotification(): Notification =
