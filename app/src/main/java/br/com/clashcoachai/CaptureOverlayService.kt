@@ -255,7 +255,8 @@ class CaptureOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
         val density = resources.displayMetrics.density
-        val normalWidth = minOf((224*density).toInt(), (resources.displayMetrics.widthPixels*.68f).toInt())
+        val uiPrefs = getSharedPreferences("overlay_ui", MODE_PRIVATE)
+        var normalWidth = (resources.displayMetrics.widthPixels * uiPrefs.getInt("widthPercent", 58).coerceIn(48, 80) / 100f).toInt()
         val params = WindowManager.LayoutParams(
             normalWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -272,15 +273,15 @@ class CaptureOverlayService : Service() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xEE17251F.toInt()) }
         panelRoot = root
         fun button(parent: LinearLayout, label: String, action: (Button) -> Unit): Button {
-            val b = Button(this).apply { text = label; textSize = 10f; minHeight = 0; minimumHeight = 0; setPadding(4, 4, 4, 4); setOnClickListener { action(this) } }
-            parent.addView(b)
+            val b = Button(this).apply { text = label; textSize = 10f; minHeight = (44*density).toInt(); minimumHeight = (44*density).toInt(); minWidth = 0; minimumWidth = 0; isAllCaps = false; setPadding(4, 0, 4, 0); setOnClickListener { action(this) } }
+            parent.addView(b, LinearLayout.LayoutParams(if (parent.orientation == LinearLayout.HORIZONTAL) -2 else -1, (44*density).toInt()))
             return b
         }
         val prefs = getSharedPreferences("overlay_ui", MODE_PRIVATE)
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(header)
         val handle = TextView(this).apply {
-            text = "↔ CC AI 0.5.1"; textSize = 11f; setTextColor(-1); setPadding(18,18,18,18)
+            text = "↔ CC AI 0.5.2"; textSize = 11f; setTextColor(-1); setPadding(18,18,18,18)
             contentDescription = "Segure e arraste para mover o painel"
         }
         header.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
@@ -302,7 +303,7 @@ class CaptureOverlayService : Service() {
             }
         }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        button(header, "−") { b ->
+        val minimizeButton = button(header, "−") { b ->
             val hide = body.visibility == View.VISIBLE
             if (hide) { learning=false; frozen=null; controls?.visibility=View.GONE }
             body.visibility = if (hide) View.GONE else View.VISIBLE
@@ -311,6 +312,7 @@ class CaptureOverlayService : Service() {
             b.text = if (hide) "+" else "−"
             root.post { clampPosition() }
         }
+        minimizeButton.layoutParams = LinearLayout.LayoutParams((48*density).toInt(), (44*density).toInt())
         root.addView(body)
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         body.addView(tabs)
@@ -319,11 +321,11 @@ class CaptureOverlayService : Service() {
         arenaMap = map
         listOf("Arena", "Elixir", "Cartas").forEachIndexed { i, name ->
             val b = button(tabs, name) { selectedTab = i; refreshPanel?.invoke(); root.post { clampPosition() } }
-            b.layoutParams = LinearLayout.LayoutParams(0, (36*density).toInt(), 1f)
+            b.layoutParams = LinearLayout.LayoutParams(0, (44*density).toInt(), 1f)
             tabButtons.add(b)
         }
         body.addView(panel)
-        body.addView(map, LinearLayout.LayoutParams(-1, (100*density).toInt()))
+        body.addView(map, LinearLayout.LayoutParams(-1, (148*density).toInt()))
         summary = TextView(this).apply { textSize = 10f; setTextColor(-1); setPadding(8,4,8,4) }
         body.addView(summary)
         refreshPanel = {
@@ -339,6 +341,17 @@ class CaptureOverlayService : Service() {
             contentDescription="Opacidade do painel"
         }
         settings.addView(opacity)
+        settings.addView(TextView(this).apply { text = "Largura do painel"; textSize = 10f; setTextColor(-1) })
+        val widthSlider = SeekBar(this).apply { max = 32; progress = uiPrefs.getInt("widthPercent", 58).coerceIn(48,80)-48 }
+        settings.addView(widthSlider)
+        widthSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                normalWidth = (resources.displayMetrics.widthPixels * (48+value)/100f).toInt()
+                if (!learning) { params.width = normalWidth; root.post { clampPosition() } }
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) { uiPrefs.edit().putInt("widthPercent",48+widthSlider.progress).apply() }
+        })
         button(settings, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado"; refreshPanel?.invoke(); root.post { clampPosition() } }
         root.alpha=(30+opacity.progress)/100f
         opacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
