@@ -140,7 +140,7 @@ class CaptureOverlayService : Service() {
                     val opponentText: String
                     val mapCells: IntArray
                     try {
-                        elixir = opponent.own(bitmap, panelBounds) ?: readElixir(bitmap)
+                        elixir = opponent.own(bitmap, panelBounds) ?: if (panelBounds?.let { it.bottom > bitmap.height * .935 && it.right > bitmap.width * .09 && it.left < bitmap.width * .97 } == true) null else readElixir(bitmap)
                         if (seenReplayGeneration != replayGeneration) { opponent.reset(); spendTracker.reset(); seenReplayGeneration = replayGeneration }
                         opponentText = if (replayMode) { val v = opponent.read(bitmap, panelBounds); "Rival (replay): " + (v?.let { String.format(java.util.Locale.US,"%.1f/10",it) } ?: "sem leitura") + "\n" + spendTracker.update(v, SystemClock.elapsedRealtime()) } else "Rival: ative replay"
                         arenaText = if (learning) { arena.reset(); "Arena: calibração" } else arena.analyze(bitmap, panelBounds)
@@ -246,7 +246,7 @@ class CaptureOverlayService : Service() {
             textSize = 11f
             setTextColor(0xFFFFFFFF.toInt())
             setBackgroundColor(0xDD17251F.toInt())
-            setPadding(18, 14, 18, 14)
+            setPadding(6, 4, 6, 4)
         }
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -256,7 +256,7 @@ class CaptureOverlayService : Service() {
         }
         val density = resources.displayMetrics.density
         val uiPrefs = getSharedPreferences("overlay_ui", MODE_PRIVATE)
-        var normalWidth = (resources.displayMetrics.widthPixels * uiPrefs.getInt("widthPercent", 58).coerceIn(48, 80) / 100f).toInt()
+        var normalWidth = (resources.displayMetrics.widthPixels * uiPrefs.getInt("widthPercent", 48).coerceIn(42, 60) / 100f).toInt()
         val params = WindowManager.LayoutParams(
             normalWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -281,7 +281,7 @@ class CaptureOverlayService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(header)
         val handle = TextView(this).apply {
-            text = "↔ CC AI 0.5.2"; textSize = 11f; setTextColor(-1); setPadding(18,18,18,18)
+            text = "↔ CC AI 0.5.3"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
             contentDescription = "Segure e arraste para mover o painel"
         }
         header.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
@@ -307,7 +307,7 @@ class CaptureOverlayService : Service() {
             val hide = body.visibility == View.VISIBLE
             if (hide) { learning=false; frozen=null; controls?.visibility=View.GONE }
             body.visibility = if (hide) View.GONE else View.VISIBLE
-            params.width = if (hide) WindowManager.LayoutParams.WRAP_CONTENT else normalWidth
+            params.width = normalWidth
             refreshPanel?.invoke()
             b.text = if (hide) "+" else "−"
             root.post { clampPosition() }
@@ -325,16 +325,17 @@ class CaptureOverlayService : Service() {
             tabButtons.add(b)
         }
         body.addView(panel)
-        body.addView(map, LinearLayout.LayoutParams(-1, (148*density).toInt()))
+        body.addView(map, LinearLayout.LayoutParams(-1, (90*density).toInt()))
         summary = TextView(this).apply { textSize = 10f; setTextColor(-1); setPadding(8,4,8,4) }
-        body.addView(summary)
+        root.addView(summary)
+        val settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
         refreshPanel = {
-            if (!learning) panel.text = tabText[selectedTab]
-            map.visibility = if (!learning && selectedTab == 0 && replayMode) View.VISIBLE else View.GONE
+            if (!learning) panel.text = if (selectedTab == 0) "Movimento na arena" else tabText[selectedTab]
+            panel.visibility = if (learning || (settings.visibility != View.VISIBLE && selectedTab != 0)) View.VISIBLE else View.GONE
+            map.visibility = if (!learning && selectedTab == 0 && replayMode && settings.visibility != View.VISIBLE) View.VISIBLE else View.GONE
             tabButtons.forEachIndexed { i, b -> b.isSelected = i == selectedTab; b.alpha = if (i == selectedTab) 1f else .65f }
         }
-        val settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        button(body, "Opções") { settings.visibility = if (settings.visibility == View.VISIBLE) View.GONE else View.VISIBLE; root.post { clampPosition() } }
+        button(body, "Opções") { settings.visibility = if (settings.visibility == View.VISIBLE) View.GONE else View.VISIBLE; refreshPanel?.invoke(); root.post { clampPosition() } }
         body.addView(settings)
         val opacity = SeekBar(this).apply {
             max=70; progress=prefs.getInt("opacity",70).coerceIn(0,70)
@@ -342,15 +343,15 @@ class CaptureOverlayService : Service() {
         }
         settings.addView(opacity)
         settings.addView(TextView(this).apply { text = "Largura do painel"; textSize = 10f; setTextColor(-1) })
-        val widthSlider = SeekBar(this).apply { max = 32; progress = uiPrefs.getInt("widthPercent", 58).coerceIn(48,80)-48 }
+        val widthSlider = SeekBar(this).apply { max = 18; progress = uiPrefs.getInt("widthPercent", 48).coerceIn(42,60)-42 }
         settings.addView(widthSlider)
         widthSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                normalWidth = (resources.displayMetrics.widthPixels * (48+value)/100f).toInt()
+                normalWidth = (resources.displayMetrics.widthPixels * (42+value)/100f).toInt()
                 if (!learning) { params.width = normalWidth; root.post { clampPosition() } }
             }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
-            override fun onStopTrackingTouch(bar: SeekBar?) { uiPrefs.edit().putInt("widthPercent",48+widthSlider.progress).apply() }
+            override fun onStopTrackingTouch(bar: SeekBar?) { uiPrefs.edit().putInt("widthPercent",42+widthSlider.progress).apply() }
         })
         button(settings, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado"; refreshPanel?.invoke(); root.post { clampPosition() } }
         root.alpha=(30+opacity.progress)/100f
