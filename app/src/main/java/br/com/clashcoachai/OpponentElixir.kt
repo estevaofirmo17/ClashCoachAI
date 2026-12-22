@@ -2,29 +2,50 @@ package br.com.clashcoachai
 
 import android.graphics.Bitmap
 import android.graphics.Rect
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Replay-only optical reading; never treats a missing bar as zero. */
+/** Optical reading of the visible replay bars. Missing evidence is not zero. */
 class OpponentElixir {
-    fun read(frame: Bitmap, overlay: Rect?): Double? {
+    fun read(frame: Bitmap, overlay: Rect?): Double? = readBar(frame, overlay, true)
+    fun own(frame: Bitmap, overlay: Rect?): Int? = readBar(frame, overlay, false)?.toInt()
+
+    private fun readBar(frame: Bitmap, overlay: Rect?, top: Boolean): Double? {
         val w=frame.width; val h=frame.height
-        val bounds=Rect((w*.09).toInt(),(h*.059).toInt(),(w*.96).toInt(),(h*.077).toInt())
-        if(overlay!=null && Rect.intersects(bounds,overlay)) return null
-        val rows=mutableListOf<Double>()
-        for(yf in listOf(.063,.066,.069,.072,.074)) {
-            val y=(h*yf).toInt(); var pink=0; var dark=0; var last=-1; var gaps=0; var stopped=false
-            for(i in 0 until 100) {
-                val x=(w*(.09+.87*(i+.5)/100)).toInt()
-                val c=frame.getPixel(x,y); val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
-                val magenta=r>105 && b>100 && r-g>35 && b-g>30
-                if(magenta) { pink++; if(!stopped) { last=i; gaps=0 } }
-                else { gaps++; if(gaps>=5) stopped=true; if(r<145 && g<125 && b<150) dark++ }
+        fun pixel(x:Double,y:Int)=frame.getPixel((w*x).toInt().coerceIn(0,w-1),y.coerceIn(0,h-1))
+        fun pink(c:Int):Boolean { val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255; return r>95 && b>90 && r-g>30 && b-g>25 }
+        fun border(c:Int):Boolean { val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255; return maxOf(r,g,b)<85 }
+        fun empty(c:Int):Boolean { val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255; return if(top) r in 45..160 && r>g+12 && r>b+10 else b in 45..175 && b>r+15 && b>g+12 }
+        val start=(h*(if(top) .035 else .935)).toInt()
+        val end=(h*(if(top) .105 else .997)).toInt()
+        val step=maxOf(1,h/768)
+        val candidates=mutableListOf<Pair<Int,Double>>()
+        for(y in start..end step step) {
+            if(overlay!=null && y in overlay.top until overlay.bottom && overlay.left<w*.97 && overlay.right>w*.10) continue
+            if(!border(pixel(.965,y))) continue
+            val flags=BooleanArray(100){i->pink(pixel(.105+.85*(i+.5)/100,y))}
+            val n=flags.count{it}
+            val emptyCount=(0 until 100).count{i->empty(pixel(.105+.85*(i+.5)/100,y))}
+            if(n+emptyCount<80) continue
+            if(n<3) {
+                if(emptyCount>=90 && border(pixel(.50,y-(h*.008).toInt())) && border(pixel(.50,y+(h*.008).toInt()))) candidates.add(y to 0.0)
+                continue
             }
-            if(pink>=4 && last>=3 && pink+dark>=65 && pink-last<=5) rows.add((last+1)/10.0)
+            if((0 until 8).count{flags[it]}<3) continue
+            val last=flags.indexOfLast{it}
+            if(last+1-n>18) continue
+            val value=((.105+.85*(last+1)/100-.09)/.87*10).coerceIn(0.0,10.0)
+            candidates.add(y to value)
         }
-        if(rows.size<3) return null
-        rows.sort(); if(rows.last()-rows.first()>1.2) return null
-        return rows[rows.size/2].coerceIn(0.0,10.0)
+        if(candidates.size<3) return null
+        val groups=mutableListOf<MutableList<Pair<Int,Double>>>()
+        for(c in candidates) { if(groups.isEmpty() || c.first-groups.last().last().first>step*2) groups.add(mutableListOf()); groups.last().add(c) }
+        val group=groups.maxByOrNull{it.size} ?: return null
+        if(group.size<3) return null
+        val values=group.take(maxOf(3,group.size/2)).map{it.second}.sorted()
+        val v=values[values.size/2]
+        if(values.count{abs(it-v)<=.6}*4<values.size*3) return null
+        return (v+.08).coerceAtMost(10.0).let { if(it>=9.85) 10.0 else it }
     }
 }
 

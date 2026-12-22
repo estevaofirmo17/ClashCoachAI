@@ -40,7 +40,7 @@ class ArenaActivityAnalyzer {
             if(n>0) for(j in hist.indices) { sum+=hist[j]; if(sum*2>=n) { med=j-255; break } }
             med
         }
-        val motion = BooleanArray(pixels.size) { i -> comparable[i] && shifts.indices.sumOf { k -> abs(channel(pixels[i],shifts[k])-channel(old[i],shifts[k])-bias[k]) } >= 110 }
+        val motion = BooleanArray(pixels.size) { i -> comparable[i] && shifts.indices.sumOf { k -> abs(channel(pixels[i],shifts[k])-channel(old[i],shifts[k])-bias[k]) } >= 155 }
         for(i in pixels.indices) {
             if(!comparable[i]) continue
             val x=i%side; val y=i/side
@@ -49,14 +49,14 @@ class ArenaActivityAnalyzer {
             if(motion[i]) {
                 var neighbors=0
                 for(dy in -1..1) for(dx in -1..1) if(x+dx in 0 until side && y+dy in 0 until side && motion[(y+dy)*side+x+dx]) neighbors++
-                if(neighbors>=4) changed[q]++
+                if(neighbors>=6) changed[q]++
             }
         }
         fun label(q:Int):String {
             val coverage=100*count[q]/(side*side/4)
             if(coverage<8) { smooth[q]=-1.0; return "s/dados" }
             val pct=100.0*changed[q]/count[q]
-            smooth[q]=if(smooth[q]<0) pct else .55*pct+.45*smooth[q]
+            smooth[q]=if(smooth[q]<0) pct else .35*pct+.65*smooth[q]
             val v=smooth[q]; val level=if(v<1) "B" else if(v<5) "M" else "A"
             return "$level ${String.format(Locale.US,"%.1f",v)}%"+(if(coverage<90) " (${coverage}% vis.)" else "")
         }

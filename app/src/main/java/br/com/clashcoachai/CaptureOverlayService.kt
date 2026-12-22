@@ -131,7 +131,7 @@ class CaptureOverlayService : Service() {
                     val arenaText: String
                     val opponentText: String
                     try {
-                        elixir = readElixir(bitmap)
+                        elixir = opponent.own(bitmap, panelBounds) ?: readElixir(bitmap)
                         opponentText = if (replayMode) { val v = opponent.read(bitmap, panelBounds); "Rival (replay): " + (v?.let { String.format(java.util.Locale.US,"%.1f/10",it) } ?: "sem leitura") } else "Rival: ative replay"
                         arenaText = if (learning) { arena.reset(); "Arena: calibração" } else arena.analyze(bitmap, panelBounds)
                         samples = (0..3).map { matcher.sample(bitmap, it) }
@@ -147,7 +147,7 @@ class CaptureOverlayService : Service() {
                             latestImages = images
                             images.forEachIndexed { i, image -> previews.getOrNull(i)?.setImageBitmap(image) }
                         }
-                        if (!learning) overlay?.text = "CLASH COACH AI 0.4.2\n$arenaText\n$opponentText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
+                        if (!learning) overlay?.text = "CLASH COACH AI 0.4.3\n$arenaText\n$opponentText\nElixir: ${elixir?.toString() ?: "?"}/10 (estimativa)\nQuadros: $frameNumber\nReferências: ${matcher.count()}/8\n" + labels.mapIndexed { i, label -> "${i+1}: ${stableLabel(i,label)}" }.joinToString("\n")
                     }
                 }
             } catch (_: Exception) {
