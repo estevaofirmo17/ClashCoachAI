@@ -49,6 +49,33 @@ class CaptureOverlayService : Service() {
     private var selectedTab = 0
     private var tabText = arrayOf("Aguardando captura", "Aguardando captura", "Aguardando captura")
     private var refreshPanel: (() -> Unit)? = null
+    @Volatile private var troopActive = false
+    @Volatile private var troopEpoch = 0
+    @Volatile private var troopRefs: List<TroopRecognition.Template> = emptyList()
+    private var troopTraining = false
+    private var troopLatest: TroopRecognition.Scene? = null
+    private var troopLatestAt = 0L
+    private var lastTroopScan = 0L
+    private var lastTroopEpoch = -1
+    private var troopText = "Aguardando a arena"
+    private var troopView: TroopCalibrationView? = null
+
+    private fun saveTroopRefs(refs: List<TroopRecognition.Template>) {
+        troopRefs = refs.toList()
+        getSharedPreferences("troop_visual_refs_v1", MODE_PRIVATE).edit()
+            .putString("templates", refs.joinToString("|") { it.encode() }).apply()
+    }
+
+    private fun troopReport(scene: TroopRecognition.Scene, refs: List<TroopRecognition.Template>): String {
+        if (refs.isEmpty()) return "Tropas: sem referências.\nAprenda uma tropa primeiro."
+        val hits = TroopRecognition.scan(scene, refs)
+        if (hits.isEmpty()) return "Nenhuma semelhança forte\nna área visível."
+        return hits.take(4).joinToString("\n") { hit ->
+            val area = (if (hit.y < scene.height/2) "Sup." else "Inf.") +
+                (if (hit.x < scene.width/2) " E" else " D")
+            "${TroopRecognition.NAMES[hit.label]} · $area · ${hit.similarity}%"
+        }
+    }
     private var windowManager: WindowManager? = null
     private val matcher by lazy { CardMatcher(this) }
     private val worker = HandlerThread("CardAnalysis")
@@ -139,6 +166,9 @@ class CaptureOverlayService : Service() {
                     val arenaText: String
                     val opponentText: String
                     val mapCells: IntArray
+                    val epoch = troopEpoch
+                    var troopScene: TroopRecognition.Scene? = null
+                    var troopResult: String? = null
                     try {
                         elixir = opponent.own(bitmap, panelBounds) ?: if (panelBounds?.let { it.bottom > bitmap.height * .935 && it.right > bitmap.width * .09 && it.left < bitmap.width * .97 } == true) null else readElixir(bitmap)
                         if (seenReplayGeneration != replayGeneration) { opponent.reset(); spendTracker.reset(); seenReplayGeneration = replayGeneration }
@@ -148,10 +178,28 @@ class CaptureOverlayService : Service() {
                         samples = (0..3).map { matcher.sample(bitmap, it) }
                         labels = if (learning) emptyList() else samples.mapIndexed { i, sample -> matcher.identify(bitmap,i,sample) }
                         images = if (learning) (0..3).map { matcher.preview(bitmap,it) } else emptyList()
+                        if (troopActive && replayMode && !learning) {
+                            // Separate optional pass: failures must not interrupt the established analyses.
+                            runCatching {
+                                val scene = TroopSceneCapture.capture(bitmap, panelBounds)
+                                troopScene = scene
+                                val now = SystemClock.elapsedRealtime()
+                                if (lastTroopEpoch != epoch || now-lastTroopScan >= 1400L) {
+                                    val refs = troopRefs
+                                    troopResult = troopReport(scene, refs)
+                                    lastTroopEpoch = epoch
+                                    lastTroopScan = now
+                                }
+                            }.onFailure { troopResult = "Sem análise de tropas neste quadro." }
+                        }
                     } finally { bitmap.recycle() }
                     analyzedFrames++
                     val frameNumber = analyzedFrames
                     mainHandler.post {
+                        if (troopActive && epoch == troopEpoch) {
+                            troopScene?.let { troopLatest = it; troopLatestAt = SystemClock.elapsedRealtime() }
+                            troopResult?.let { troopText = it }
+                        }
                         latest = samples
                         latestAt = SystemClock.elapsedRealtime()
                         if (learning && images.size == 4) {
@@ -241,6 +289,10 @@ class CaptureOverlayService : Service() {
     }
     private fun showOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        troopRefs = getSharedPreferences("troop_visual_refs_v1", MODE_PRIVATE)
+            .getString("templates", "").orEmpty().split("|").mapNotNull {
+                runCatching { TroopRecognition.Template.decode(it) }.getOrNull()
+            }.takeLast(TroopRecognition.NAMES.size*2)
         val panel = TextView(this).apply {
             text = "CLASH COACH AI\nCaptura ativa\nPreparando análise visual..."
             textSize = 11f
@@ -281,7 +333,7 @@ class CaptureOverlayService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(header)
         val handle = TextView(this).apply {
-            text = "↔ CC AI 0.5.3"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
+            text = "↔ CC AI 0.6.0"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
             contentDescription = "Segure e arraste para mover o painel"
         }
         header.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
@@ -303,9 +355,13 @@ class CaptureOverlayService : Service() {
             }
         }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var closeTroopTraining: (() -> Unit)? = null
         val minimizeButton = button(header, "−") { b ->
             val hide = body.visibility == View.VISIBLE
-            if (hide) { learning=false; frozen=null; controls?.visibility=View.GONE }
+            if (hide) {
+                learning=false; frozen=null; controls?.visibility=View.GONE
+                closeTroopTraining?.invoke()
+            }
             body.visibility = if (hide) View.GONE else View.VISIBLE
             params.width = normalWidth
             refreshPanel?.invoke()
@@ -320,7 +376,11 @@ class CaptureOverlayService : Service() {
         val map = ArenaMapView(this).apply { visibility = View.GONE }
         arenaMap = map
         listOf("Arena", "Elixir", "Cartas").forEachIndexed { i, name ->
-            val b = button(tabs, name) { selectedTab = i; refreshPanel?.invoke(); root.post { clampPosition() } }
+            val b = button(tabs, name) {
+                closeTroopTraining?.invoke()
+                selectedTab = i
+                refreshPanel?.invoke(); root.post { clampPosition() }
+            }
             b.layoutParams = LinearLayout.LayoutParams(0, (44*density).toInt(), 1f)
             tabButtons.add(b)
         }
@@ -329,13 +389,109 @@ class CaptureOverlayService : Service() {
         summary = TextView(this).apply { textSize = 10f; setTextColor(-1); setPadding(8,4,8,4) }
         root.addView(summary)
         val settings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val troopActions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        body.addView(troopActions)
+        val troopGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val troopScroll = android.widget.ScrollView(this).apply {
+            addView(troopGroup)
+            visibility = View.GONE
+        }
+        body.addView(troopScroll, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels*.66f).toInt()))
+        val preview = TroopCalibrationView(this)
+        troopView = preview
+        val troopStatus = TextView(this).apply { textSize = 12f; setTextColor(-1); setPadding(8,4,8,4) }
+        var chosenTroop = 0
+        closeTroopTraining = {
+            if (troopTraining) {
+                troopTraining = false
+                preview.showScene(null)
+                params.width = normalWidth
+                troopText = "Aguardando novo quadro"
+                refreshPanel?.invoke()
+                root.post { clampPosition() }
+            }
+        }
+        button(troopGroup, "Fechar calibração") { closeTroopTraining?.invoke() }
+        troopGroup.addView(TextView(this).apply {
+            text = "Toque sobre uma única tropa visível. Ajuste o quadrado para contornar o corpo. A parte cinza está oculta pelo painel."
+            textSize=12f; setTextColor(-1); setPadding(8,4,8,4)
+        })
+        troopGroup.addView(preview, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels*.36f).toInt()))
+        val troopSize = SeekBar(this).apply {
+            max=TroopRecognition.MAX_SIZE-TroopRecognition.MIN_SIZE
+            progress=24-TroopRecognition.MIN_SIZE
+            contentDescription="Tamanho da região da tropa"
+        }
+        troopGroup.addView(TextView(this).apply { text="Tamanho do quadrado"; textSize=11f; setTextColor(-1) })
+        troopGroup.addView(troopSize)
+        troopSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                preview.selectionSize=TroopRecognition.MIN_SIZE+value
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        button(troopGroup, "Tropa: "+TroopRecognition.NAMES[chosenTroop]) { b ->
+            chosenTroop=(chosenTroop+1)%TroopRecognition.NAMES.size
+            b.text="Tropa: "+TroopRecognition.NAMES[chosenTroop]
+            troopStatus.text="Referências para esta tropa: ${troopRefs.count { it.label==chosenTroop }}/2"
+        }
+        button(troopGroup, "Salvar referência de tropa") {
+            val sample=preview.learn(chosenTroop)
+            if(sample==null) {
+                troopStatus.text=if(!preview.selectionValid) "Escolha uma área visível dentro da arena." else "Poucos detalhes. Ajuste a seleção e tente de novo."
+            } else {
+                val others=troopRefs.filter { it.label!=chosenTroop }
+                val same=(troopRefs.filter { it.label==chosenTroop }+sample).takeLast(2)
+                saveTroopRefs(others+same)
+                troopStatus.text="Salvo: ${TroopRecognition.NAMES[chosenTroop]} (${same.size}/2). Feche a calibração para testar."
+            }
+        }
+        button(troopGroup, "Limpar referências desta tropa") {
+            saveTroopRefs(troopRefs.filter { it.label!=chosenTroop })
+            troopStatus.text="Referências de ${TroopRecognition.NAMES[chosenTroop]} apagadas."
+        }
+        troopGroup.addView(troopStatus)
+        button(troopActions, "Congelar arena / aprender") {
+            val scene=troopLatest
+            if(!replayMode || scene==null || SystemClock.elapsedRealtime()-troopLatestAt>2500L) {
+                troopText="Ative o replay e aguarde um quadro recente."
+                refreshPanel?.invoke()
+            } else {
+                troopTraining=true
+                preview.showScene(scene)
+                troopStatus.text="Toque no nome para trocar de tropa. Selecione a região e salve."
+                params.width=minOf((350*density).toInt(),resources.displayMetrics.widthPixels)
+                refreshPanel?.invoke()
+                root.post { clampPosition() }
+            }
+        }
+        var optionsButton: Button? = null
         refreshPanel = {
-            if (!learning) panel.text = if (selectedTab == 0) "Movimento na arena" else tabText[selectedTab]
-            panel.visibility = if (learning || (settings.visibility != View.VISIBLE && selectedTab != 0)) View.VISIBLE else View.GONE
+            val troopPage = selectedTab == 3 && !learning && settings.visibility != View.VISIBLE
+            val active = troopPage && replayMode && !troopTraining && body.visibility == View.VISIBLE
+            if (active != troopActive) {
+                troopEpoch++
+                troopActive=active
+                troopLatest=null
+                troopLatestAt=0L
+                if (active) troopText="Aguardando novo quadro"
+            }
+            if (!learning) panel.text = when(selectedTab) {
+                0 -> "Movimento na arena"
+                3 -> "Tropas · ${troopRefs.size}/10 refs.\n" +
+                    if (!replayMode) "Ative o replay nas opções." else "Semelhanças (experimental):\n$troopText"
+                else -> tabText[selectedTab]
+            }
+            panel.visibility = if (!troopTraining && (learning || (settings.visibility != View.VISIBLE && selectedTab != 0))) View.VISIBLE else View.GONE
             map.visibility = if (!learning && selectedTab == 0 && replayMode && settings.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+            troopActions.visibility=if(troopPage && !troopTraining && replayMode) View.VISIBLE else View.GONE
+            troopScroll.visibility=if(troopTraining) View.VISIBLE else View.GONE
+            tabs.visibility=if(troopTraining) View.GONE else View.VISIBLE
+            optionsButton?.visibility=if(troopTraining) View.GONE else View.VISIBLE
             tabButtons.forEachIndexed { i, b -> b.isSelected = i == selectedTab; b.alpha = if (i == selectedTab) 1f else .65f }
         }
-        button(body, "Opções") { settings.visibility = if (settings.visibility == View.VISIBLE) View.GONE else View.VISIBLE; refreshPanel?.invoke(); root.post { clampPosition() } }
+        optionsButton = button(body, "Opções") { settings.visibility = if (settings.visibility == View.VISIBLE) View.GONE else View.VISIBLE; refreshPanel?.invoke(); root.post { clampPosition() } }
         body.addView(settings)
         val opacity = SeekBar(this).apply {
             max=70; progress=prefs.getInt("opacity",70).coerceIn(0,70)
@@ -354,6 +510,15 @@ class CaptureOverlayService : Service() {
             override fun onStopTrackingTouch(bar: SeekBar?) { uiPrefs.edit().putInt("widthPercent",42+widthSlider.progress).apply() }
         })
         button(settings, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado"; refreshPanel?.invoke(); root.post { clampPosition() } }
+        button(settings, "Tropas (experimental)") {
+            learning=false; frozen=null; controls?.visibility=View.GONE
+            params.width=normalWidth
+            selectedTab=3
+            troopText="Aguardando novo quadro"
+            settings.visibility=View.GONE
+            refreshPanel?.invoke()
+            root.post { clampPosition() }
+        }
         root.alpha=(30+opacity.progress)/100f
         opacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { root.alpha=(30+value)/100f }
@@ -362,6 +527,7 @@ class CaptureOverlayService : Service() {
         })
         button(settings, "Calibrar / fechar") {
             learning = !learning
+            if (learning && selectedTab == 3) selectedTab=2
             frozen = null
             controls?.visibility = if (learning) android.view.View.VISIBLE else android.view.View.GONE
             if (learning) overlay?.text = "Pause o replay. Escolha a posição e congele."
@@ -438,6 +604,10 @@ class CaptureOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        troopActive=false
+        troopEpoch++
+        troopView?.showScene(null)
+        troopLatest=null
         panelRoot?.let { view -> runCatching { windowManager?.removeView(view) } }
         virtualDisplay?.release()
         imageReader?.close()
