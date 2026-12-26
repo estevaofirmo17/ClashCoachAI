@@ -31,6 +31,27 @@ class MainActivity : ComponentActivity() {
         }
 
     private lateinit var status: TextView
+    private lateinit var modelStatus: TextView
+    private lateinit var importButton: Button
+    private var importing=false
+    private val modelLauncher=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null && !importing) {
+            importing=true
+            stopService(Intent(this,CaptureOverlayService::class.java))
+            importButton.isEnabled=false
+            modelStatus.text="Verificando e importando o modelo..."
+            Thread {
+                val error=runCatching { NeuralModelStore.importBundle(applicationContext,uri) }.exceptionOrNull()
+                runOnUiThread {
+                    if(!isDestroyed && !isFinishing) {
+                        importing=false;importButton.isEnabled=true
+                        modelStatus.text=if(error==null) "Modelo neural instalado. Pronto para usar offline."
+                            else "Importação falhou: "+(error.message ?: "arquivo incompatível")
+                    }
+                }
+            }.start()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,9 +65,18 @@ class MainActivity : ComponentActivity() {
             textSize = 26f
         }
         status = TextView(this).apply {
-            text = "Versão 0.1.0 — protótipo de captura e painel"
+            text = "Versão 0.7.0 — análise neural de replays"
             textSize = 16f
             setPadding(0, 24, 0, 24)
+        }
+        modelStatus=TextView(this).apply {
+            text=if(NeuralModelStore.ready(this@MainActivity)) "Modelo neural instalado."
+                else "Modelo neural ainda não instalado."
+            textSize=14f
+        }
+        importButton=Button(this).apply {
+            text="Importar modelo neural (.zip)"
+            setOnClickListener { if(!importing) modelLauncher.launch(arrayOf("*/*")) }
         }
         val overlayButton = Button(this).apply {
             text = "1. Autorizar janela flutuante"
@@ -65,6 +95,7 @@ class MainActivity : ComponentActivity() {
         val startButton = Button(this).apply {
             text = "2. Iniciar captura e painel"
             setOnClickListener {
+                if(importing) { status.text="Aguarde a importação do modelo."; return@setOnClickListener }
                 if (!Settings.canDrawOverlays(this@MainActivity)) {
                     status.text = "Primeiro autorize a janela flutuante."
                     return@setOnClickListener
@@ -81,16 +112,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         val note = TextView(this).apply {
-            text = "Este protótipo não controla o jogo. A captura só começa após sua autorização explícita. O reconhecimento automático das cartas e tropas será desenvolvido na próxima etapa."
+            text = "O treinador não controla o jogo nem envia capturas a servidores. Após importar o modelo, abra um replay, ative Replay nas opções e escolha IA neural. As detecções são experimentais; use para estudar replays."
             textSize = 14f
             setPadding(0, 28, 0, 0)
         }
         layout.addView(title)
         layout.addView(status)
+        layout.addView(modelStatus)
+        layout.addView(importButton)
         layout.addView(overlayButton)
         layout.addView(startButton)
         layout.addView(stopButton)
         layout.addView(note)
-        setContentView(layout)
+        setContentView(android.widget.ScrollView(this).apply { addView(layout) })
     }
 }

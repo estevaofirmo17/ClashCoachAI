@@ -11,8 +11,9 @@ android {
         applicationId = "br.com.clashcoachai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.6.1"
+        ndk { abiFilters += "arm64-v8a" }
+        versionCode = 18
+        versionName = "0.7.0"
     }
 
     signingConfigs {
@@ -40,6 +41,7 @@ android {
 }
 
 dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-ktx:1.10.0")
 }

@@ -1,0 +1,174 @@
+archer	Arqueira	unit
+archer-evolution	Arqueira Evo	unit
+archer-queen	Rainha Arqueira	unit
+arrows	Flechas	spell
+axe	Machado	other
+baby-dragon	Bebê Dragão	unit
+balloon	Balão	unit
+bandit	Bandida	unit
+barbarian	Bárbaro	unit
+barbarian-barrel	Barril de Bárbaro	spell
+barbarian-evolution	Bárbaro Evo	unit
+barbarian-hut	Cabana de Bárbaros	building
+bat	Morcego	unit
+bat-evolution	Morcego Evo	unit
+battle-healer	Curandeira Guerreira	unit
+battle-ram	Ariete de Batalha	unit
+battle-ram-evolution	Ariete de Batalha Evo	unit
+bomb	Bomba	other
+bomb-tower	Torre de Bombas	building
+bomber	Bombardeiro	unit
+bomber-evolution	Bombardeiro Evo	unit
+bowler	Lançador	unit
+cannon	Canhão	building
+cannon-cart	Carrinho de Canhão	unit
+cannoneer-tower	Torre do Canhoneiro	other
+clock	Relógio	other
+clone	Clone	spell
+dagger-duchess-tower	Torre da Duquesa das Adagas	other
+dark-prince	Príncipe das Trevas	unit
+dart-goblin	Goblin com Dardo	unit
+dirt	Terra	other
+earthquake	Terremoto	spell
+electro-dragon	Dragão Elétrico	unit
+electro-giant	Gigante Elétrico	unit
+electro-spirit	Espírito Elétrico	unit
+electro-wizard	Mago Elétrico	unit
+elite-barbarian	Bárbaro de Elite	unit
+elixir	Elixir	other
+elixir-collector	Coletor de Elixir	building
+elixir-golem-big	Golem de Elixir	unit
+elixir-golem-mid	Golemitas de Elixir	unit
+elixir-golem-small	Bolha de Elixir	unit
+executioner	Executor	unit
+fire-spirit	Espírito de Fogo	unit
+fireball	Bola de Fogo	spell
+firecracker	Pirotécnica	unit
+firecracker-evolution	Pirotécnica Evo	unit
+fisherman	Pescador	unit
+flying-machine	Máquina Voadora	unit
+freeze	Gelo	spell
+furnace	Fornalha	building
+giant	Gigante	unit
+giant-skeleton	Esqueleto Gigante	unit
+giant-snowball	Bola de Neve	spell
+goblin	Goblin	unit
+goblin-ball	Bola de Goblins	other
+goblin-barrel	Barril de Goblins	spell
+goblin-brawler	Goblin Brigão	unit
+goblin-cage	Jaula de Goblin	building
+goblin-drill	Broca de Goblins	building
+goblin-giant	Gigante Goblin	unit
+goblin-hut	Cabana de Goblins	building
+golden-knight	Cavaleiro Dourado	unit
+golem	Golem	unit
+golemite	Golemita	unit
+graveyard	Cemitério	spell
+guard	Guarda	unit
+heal-spirit	Espírito Curador	unit
+hog	Porco	unit
+hog-rider	Corredor	unit
+hunter	Caçador	unit
+ice-golem	Golem de Gelo	unit
+ice-spirit	Espírito de Gelo	unit
+ice-spirit-evolution	Espírito de Gelo Evo	unit
+ice-wizard	Mago de Gelo	unit
+inferno-dragon	Dragão Infernal	unit
+inferno-tower	Torre Inferno	building
+king-tower	Torre do Rei	other
+knight	Cavaleiro	unit
+knight-evolution	Cavaleiro Evo	unit
+lava-hound	Lava Hound	unit
+lava-pup	Lava Pup	unit
+lightning	Relâmpago	spell
+little-prince	Pequeno Príncipe	unit
+lumberjack	Lenhador	unit
+magic-archer	Arqueiro Mágico	unit
+mega-knight	Mega Cavaleiro	unit
+mega-minion	Mega Servo	unit
+mighty-miner	Mineiro Bombado	unit
+miner	Mineiro	unit
+mini-pekka	Mini P.E.K.K.A	unit
+minion	Servo	unit
+monk	Monge	unit
+mortar	Morteiro	building
+mortar-evolution	Morteiro Evo	building
+mother-witch	Bruxa Mãe	unit
+musketeer	Mosqueteira	unit
+night-witch	Bruxa Sombria	unit
+pekka	P.E.K.K.A	unit
+phoenix-big	Fênix	unit
+phoenix-egg	Ovo de Fênix	unit
+phoenix-small	Fênix pequena	unit
+poison	Veneno	spell
+prince	Príncipe	unit
+princess	Princesa	unit
+queen-tower	Torre da Princesa	other
+rage	Fúria	spell
+ram-rider	Domadora de Carneiro	unit
+rascal-boy	Patife	unit
+rascal-girl	Patife (menina)	unit
+rocket	Foguete	spell
+royal-delivery	Entrega Real	spell
+royal-ghost	Fantasma Real	unit
+royal-giant	Gigante Real	unit
+royal-giant-evolution	Gigante Real Evo	unit
+royal-guardian	Guardião Real	unit
+royal-hog	Porco Real	unit
+royal-recruit	Recruta Real	unit
+royal-recruit-evolution	Recruta Real Evo	unit
+skeleton	Esqueleto	unit
+skeleton-barrel	Barril de Esqueletos	unit
+skeleton-dragon	Dragão Esqueleto	unit
+skeleton-evolution	Esqueleto Evo	unit
+skeleton-king	Rei Esqueleto	unit
+skeleton-king-skill	Habilidade Rei Esqueleto	other
+sparky	Sparky	unit
+spear-goblin	Goblin Lanceiro	unit
+tesla	Tesla	building
+tesla-evolution	Tesla Evo	building
+the-log	O Tronco	spell
+tombstone	Lápide	building
+tornado	Tornado	spell
+valkyrie	Valquíria	unit
+valkyrie-evolution	Valquíria Evo	unit
+wall-breaker	Destruidor de Muros	unit
+wall-breaker-evolution	Destruidor de Muros Evo	unit
+witch	Bruxa	unit
+wizard	Mago	unit
+x-bow	X-Besta	building
+zap	Zap	spell
+zappy	Eletrocutador	unit
+baby-dragon-evolution	Bebê Dragão Evo	unit
+berserker	Berserker	unit
+boss-bandit	Bandida Chefe	unit
+cannon-evolution	Canhão Evo	building
+dart-goblin-evolution	Goblin com Dardo Evo	unit
+electro-dragon-evolution	Dragão Elétrico Evo	unit
+executioner-evolution	Executor Evo	unit
+furnace-evolution	Fornalha Evo	building
+giant-snowball-evolution	Bola de Neve Evo	spell
+goblin-barrel-evolution	Barril de Goblins Evo	spell
+goblin-cage-evolution	Jaula de Goblin Evo	building
+goblin-curse	Maldição de Goblins	spell
+goblin-demolisher	Goblin Demolidor	unit
+goblin-drill-evolution	Broca de Goblins Evo	building
+goblin-giant-evolution	Gigante Goblin Evo	unit
+goblin-machine	Máquina de Goblins	unit
+goblinstein	Goblinstein	unit
+hunter-evolution	Caçador Evo	unit
+inferno-dragon-evolution	Dragão Infernal Evo	unit
+lumberjack-evolution	Lenhador Evo	unit
+mega-knight-evolution	Mega Cavaleiro Evo	unit
+musketeer-evolution	Mosqueteira Evo	unit
+pekka-evolution	P.E.K.K.A Evo	unit
+royal-ghost-evolution	Fantasma Real Evo	unit
+royal-hog-evolution	Porco Real Evo	unit
+rune-giant	Gigante Rúnico	unit
+skeleton-barrel-evolution	Barril de Esqueletos Evo	unit
+spirit-empress	Imperatriz Espiritual	unit
+suspicious-bush	Arbusto Suspeito	unit
+vines	Vinhas	spell
+void	Vazio	spell
+witch-evolution	Bruxa Evo	unit
+wizard-evolution	Mago Evo	unit

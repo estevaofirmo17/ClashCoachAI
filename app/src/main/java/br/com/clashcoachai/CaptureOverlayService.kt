@@ -51,6 +51,17 @@ class CaptureOverlayService : Service() {
     private var selectedTab = 0
     private var tabText = arrayOf("Aguardando captura", "Aguardando captura", "Aguardando captura")
     private var refreshPanel: (() -> Unit)? = null
+    @Volatile private var neuralActive=false
+    @Volatile private var neuralEpoch=0
+    private val neuralBusy=AtomicBoolean(false)
+    private val neuralExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var neuralLastScheduled=0L
+    private var neuralScheduleEpoch=-1
+    private var neuralSeenEpoch=-1
+    private var neuralDetector: NeuralArenaDetector?=null
+    private val neuralTracks=NeuralTracks()
+    private var neuralText="Aguardando..."
+    private var neuralResultAt=0L
     @Volatile private var troopActive = false
     @Volatile private var troopEpoch = 0
     @Volatile private var troopRefs: List<TroopRecognition.Template> = emptyList()
@@ -205,6 +216,64 @@ class CaptureOverlayService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun scheduleNeural(bitmap: Bitmap) {
+        if(!neuralActive || !replayMode || learning || !NeuralModelStore.ready(this)) return
+        val epoch=neuralEpoch
+        val now=SystemClock.elapsedRealtime()
+        if(epoch==neuralScheduleEpoch && now-neuralLastScheduled<2200L) return
+        if(!neuralBusy.compareAndSet(false,true)) return
+        neuralLastScheduled=now
+        neuralScheduleEpoch=epoch
+        try {
+            val frame=NeuralFrame.capture(bitmap,panelBounds,now)
+            neuralExecutor.execute {
+                try {
+                    if(!neuralActive || epoch!=neuralEpoch) return@execute
+                    val detector=neuralDetector ?: NeuralArenaDetector(this).also { neuralDetector=it }
+                    if(neuralSeenEpoch!=epoch) { neuralTracks.reset(); neuralSeenEpoch=epoch }
+                    val hits=detector.infer(frame).filter {
+                        val type=detector.labels[it.label].kind
+                        type=="unit" || type=="building"
+                    }
+                    // Avoid near-identical overlapping predictions of different classes.
+                    val filtered=mutableListOf<NeuralBoxes.Hit>()
+                    for(hit in hits) if(filtered.none { NeuralBoxes.iou(it,hit)>.72f }) filtered.add(hit)
+                    val tracks=neuralTracks.update(filtered,frame.capturedAt)
+                    val duration=SystemClock.elapsedRealtime()-now
+                    val text=if(tracks.isEmpty()) "Nenhuma tropa/construção com confiança suficiente."
+                    else tracks.take(5).joinToString("\n") { track ->
+                        val hit=track.hit
+                        val region=(if(hit.y()<.5f) "Sup" else "Inf")+(if(hit.x()<.5f) " E" else " D")
+                        "#${track.id} ${detector.labels[hit.label].name} · $region · ${(hit.score*100).toInt()}%"
+                    }
+                    val report="${tracks.size} detecção(ões) · ${duration}ms\n$text"
+                    mainHandler.post {
+                        if(neuralActive && epoch==neuralEpoch) {
+                            neuralText=report;neuralResultAt=SystemClock.elapsedRealtime()
+                            refreshPanel?.invoke()
+                        }
+                    }
+                } catch(e: Exception) {
+                    mainHandler.post {
+                        if(neuralActive && epoch==neuralEpoch) {
+                            neuralText="Falha do modelo: "+(e.message?.take(85) ?: e.javaClass.simpleName)
+                            neuralResultAt=SystemClock.elapsedRealtime()
+                            refreshPanel?.invoke()
+                        }
+                    }
+                } catch(e: LinkageError) {
+                    mainHandler.post {
+                        if(neuralActive && epoch==neuralEpoch) {
+                            neuralText="Runtime neural indisponível neste aparelho."
+                            neuralResultAt=SystemClock.elapsedRealtime()
+                            refreshPanel?.invoke()
+                        }
+                    }
+                } finally { neuralBusy.set(false) }
+            }
+        } catch(e: Exception) { neuralBusy.set(false) }
+    }
+
     private fun startCapture() {
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.coerceAtLeast(1)
@@ -245,6 +314,7 @@ class CaptureOverlayService : Service() {
                         samples = (0..3).map { matcher.sample(bitmap, it) }
                         labels = if (learning) emptyList() else samples.mapIndexed { i, sample -> matcher.identify(bitmap,i,sample) }
                         images = if (learning) (0..3).map { matcher.preview(bitmap,it) } else emptyList()
+                        scheduleNeural(bitmap)
                         if (troopActive && replayMode && !learning) {
                             // Separate optional pass: failures must not interrupt the established analyses.
                             runCatching {
@@ -399,7 +469,7 @@ class CaptureOverlayService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(header)
         val handle = TextView(this).apply {
-            text = "↔ CC AI 0.6.1"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
+            text = "↔ CC AI 0.7.0"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
             contentDescription = "Segure e arraste para mover o painel"
         }
         header.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
@@ -589,12 +659,26 @@ class CaptureOverlayService : Service() {
                 troopLatestAt=0L
                 if (active) troopText="Aguardando novo quadro"
             }
+            val newNeuralActive=selectedTab==4 && !learning && !troopTraining && replayMode &&
+                settings.visibility!=View.VISIBLE && body.visibility==View.VISIBLE
+            if(newNeuralActive!=neuralActive) {
+                neuralEpoch++
+                neuralActive=newNeuralActive
+                neuralResultAt=0L
+                neuralText="Aguardando análise..."
+            }
             root.alpha=if(troopTraining) 1f else normalOpacity
             root.setBackgroundColor(if(troopTraining) 0xFF17251F.toInt() else 0xEE17251F.toInt())
             if (!learning) panel.text = when(selectedTab) {
                 0 -> "Movimento na arena"
                 3 -> "Tropas · ${troopRefs.map { it.label }.distinct().size} tipos · ${troopRefs.size} refs.\n" +
                     if (!replayMode) "Ative o replay nas opções." else "Semelhanças (experimental):\n$troopText"
+                4 -> when {
+                    !replayMode -> "IA neural · ative Replay nas opções."
+                    !NeuralModelStore.ready(this) -> "IA neural · importe o modelo na tela inicial."
+                    neuralResultAt>0L && SystemClock.elapsedRealtime()-neuralResultAt>7000L -> "IA neural · aguardando nova leitura."
+                    else -> "IA neural · replay\n$neuralText"
+                }
                 else -> tabText[selectedTab]
             }
             panel.visibility = if (!troopTraining && (learning || (settings.visibility != View.VISIBLE && selectedTab != 0))) View.VISIBLE else View.GONE
@@ -624,7 +708,14 @@ class CaptureOverlayService : Service() {
             override fun onStopTrackingTouch(bar: SeekBar?) { uiPrefs.edit().putInt("widthPercent",42+widthSlider.progress).apply() }
         })
         button(settings, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado"; refreshPanel?.invoke(); root.post { clampPosition() } }
-        button(settings, "Tropas (experimental)") {
+        button(settings, "IA neural (replay)") {
+            learning=false;frozen=null;controls?.visibility=View.GONE
+            params.width=normalWidth
+            selectedTab=4
+            settings.visibility=View.GONE
+            refreshPanel?.invoke();root.post { clampPosition() }
+        }
+        button(settings, "Tropas (manual)") {
             learning=false; frozen=null; controls?.visibility=View.GONE
             params.width=normalWidth
             selectedTab=3
@@ -641,7 +732,7 @@ class CaptureOverlayService : Service() {
         })
         button(settings, "Calibrar / fechar") {
             learning = !learning
-            if (learning && selectedTab == 3) selectedTab=2
+            if (learning && selectedTab >= 3) selectedTab=2
             frozen = null
             controls?.visibility = if (learning) android.view.View.VISIBLE else android.view.View.GONE
             if (learning) overlay?.text = "Pause o replay. Escolha a posição e congele."
@@ -720,6 +811,10 @@ class CaptureOverlayService : Service() {
     override fun onDestroy() {
         activeTroopDialog?.dismiss()
         activeTroopDialog=null
+        neuralActive=false
+        neuralEpoch++
+        runCatching { neuralExecutor.execute { runCatching { neuralDetector?.close() };neuralDetector=null } }
+        neuralExecutor.shutdown()
         troopActive=false
         troopEpoch++
         troopView?.showScene(null)
