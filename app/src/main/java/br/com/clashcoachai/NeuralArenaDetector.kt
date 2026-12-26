@@ -55,7 +55,7 @@ class NeuralArenaDetector(context: Context) : AutoCloseable {
                 @Suppress("UNCHECKED_CAST")
                 val data=result[0].value as? Array<Array<FloatArray>> ?: error("Tensor não suportado")
                 require(data.size==1)
-                return NeuralBoxes.decode(data[0],frame.geom,labels.size,0.35f)
+                return NeuralBoxes.decode(data[0],frame.geom,labels.size,0.28f).map(frame::toArena)
             }
         }
     }

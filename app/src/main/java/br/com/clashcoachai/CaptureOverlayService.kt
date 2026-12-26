@@ -62,6 +62,40 @@ class CaptureOverlayService : Service() {
     private val neuralTracks=NeuralTracks()
     private var neuralText="Aguardando..."
     private var neuralResultAt=0L
+    private var neuralZoom=0
+    private val replayCards by lazy { ReplayDeckContext.catalog(this) }
+    @Volatile private var ownDeck: Set<String> = ReplayDeckContext.ownDefault
+    @Volatile private var rivalDeck: Set<String> = emptySet()
+    private fun updateDeckContext() {
+        neuralEpoch++
+        neuralResultAt=0L
+        neuralText="Aguardando análise..."
+        refreshPanel?.invoke()
+    }
+    private fun selectReplayDeck(own: Boolean) {
+        val cards=replayCards
+        val selected=(if(own) ownDeck else rivalDeck).toMutableSet()
+        val title=if(own) "Seu deck" else "Deck do rival"
+        val dialog=AlertDialog.Builder(this)
+            .setTitle("$title · ${selected.size}/8")
+            .setMultiChoiceItems(cards.map { it.name }.toTypedArray(),cards.map { it.key in selected }.toBooleanArray()) { d, index, checked ->
+                val key=cards[index].key
+                if(checked && selected.size>=8 && key !in selected) {
+                    (d as AlertDialog).listView.setItemChecked(index,false)
+                } else if(checked) selected.add(key) else selected.remove(key)
+                (d as AlertDialog).setTitle("$title · ${selected.size}/8")
+            }
+            .setPositiveButton("Salvar") { _,_ ->
+                if(own) {
+                    ownDeck=selected.toSet()
+                    getSharedPreferences("replay_deck_context",MODE_PRIVATE).edit().putStringSet("own",ownDeck).apply()
+                } else rivalDeck=selected.toSet()
+                updateDeckContext()
+            }
+            .setNegativeButton("Cancelar",null)
+            .create()
+        showTroopDialog(dialog)
+    }
     @Volatile private var troopActive = false
     @Volatile private var troopEpoch = 0
     @Volatile private var troopRefs: List<TroopRecognition.Template> = emptyList()
@@ -187,6 +221,10 @@ class CaptureOverlayService : Service() {
     private var lastFrameProcessTime = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ownDeck=getSharedPreferences("replay_deck_context",MODE_PRIVATE)
+            .getStringSet("own",ReplayDeckContext.ownDefault)?.toSet() ?: ReplayDeckContext.ownDefault
+        rivalDeck=emptySet()
+
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
 
@@ -225,28 +263,48 @@ class CaptureOverlayService : Service() {
         neuralLastScheduled=now
         neuralScheduleEpoch=epoch
         try {
-            val frame=NeuralFrame.capture(bitmap,panelBounds,now)
+            val bounds=panelBounds?.let { android.graphics.Rect(it) }
+            val frame=NeuralFrame.capture(bitmap,bounds,now)
+            // One full view and one zoomed view of the same instant. Alternate coverage.
+            neuralZoom=if(neuralZoom==1) 2 else 1
+            val focus=NeuralFrame.capture(bitmap,bounds,now,neuralZoom)
+            val ownSnapshot=ownDeck
+            val rivalSnapshot=rivalDeck
             neuralExecutor.execute {
                 try {
                     if(!neuralActive || epoch!=neuralEpoch) return@execute
                     val detector=neuralDetector ?: NeuralArenaDetector(this).also { neuralDetector=it }
                     if(neuralSeenEpoch!=epoch) { neuralTracks.reset(); neuralSeenEpoch=epoch }
-                    val hits=detector.infer(frame).filter {
+                    fun arenaHits(input: NeuralFrame)=detector.infer(input).filter {
                         val type=detector.labels[it.label].kind
                         type=="unit" || type=="building"
                     }
-                    // Avoid near-identical overlapping predictions of different classes.
-                    val filtered=mutableListOf<NeuralBoxes.Hit>()
-                    for(hit in hits) if(filtered.none { NeuralBoxes.iou(it,hit)>.72f }) filtered.add(hit)
-                    val tracks=neuralTracks.update(filtered,frame.capturedAt)
+                    val first=arenaHits(frame)
+                    if(!neuralActive || epoch!=neuralEpoch) return@execute
+                    val second=arenaHits(focus)
+                    val candidates=NeuralEvidence.combine(first,second)
+                    val permitted=ReplayDeckContext.allowed(replayCards,ownSnapshot+rivalSnapshot)
+                    fun allowed(hit: NeuralBoxes.Hit)=ReplayDeckContext.base(detector.labels[hit.label].original) in permitted
+                    // Track only permitted, non-conflicting predictions. A discarded class
+                    // never becomes a different class merely because that card is in a deck.
+                    val usable=candidates.filter { !it.ambiguous && allowed(it.hit) && it.hit.score>=.40f }
+                    val tracks=neuralTracks.update(usable.map { it.hit },frame.capturedAt)
+                    val named=usable.mapNotNull { candidate ->
+                        val track=tracks.firstOrNull { it.hit===candidate.hit } ?: return@mapNotNull null
+                        if(candidate.named(true,track.sightings)) track else null
+                    }
                     val duration=SystemClock.elapsedRealtime()-now
-                    val text=if(tracks.isEmpty()) "Nenhuma tropa/construção com confiança suficiente."
-                    else tracks.take(5).joinToString("\n") { track ->
+                    val contextLine="Decks: seu ${ownSnapshot.size}/8 · rival ${rivalSnapshot.size}/8"
+                    val remaining=(candidates.size-named.size).coerceAtLeast(0)
+                    val text=if(named.isEmpty()) "Nenhum nome provável neste quadro."
+                    else named.take(5).joinToString("\n") { track ->
                         val hit=track.hit
                         val region=(if(hit.y()<.5f) "Sup" else "Inf")+(if(hit.x()<.5f) " E" else " D")
-                        "#${track.id} ${detector.labels[hit.label].name} · $region · ${(hit.score*100).toInt()}%"
+                        // Score is an uncalibrated model signal, not a real-world probability.
+                        "${detector.labels[hit.label].name.removeSuffix(" Evo")} · $region"
                     }
-                    val report="${tracks.size} detecção(ões) · ${duration}ms\n$text"
+                    val report="$contextLine\n${named.size} provável(is) · $remaining incerto(s) · ${duration}ms\n$text" +
+                        if(rivalSnapshot.isEmpty()) "\nRival sem lista: use Opções." else ""
                     mainHandler.post {
                         if(neuralActive && epoch==neuralEpoch) {
                             neuralText=report;neuralResultAt=SystemClock.elapsedRealtime()
@@ -469,7 +527,7 @@ class CaptureOverlayService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(header)
         val handle = TextView(this).apply {
-            text = "↔ CC AI 0.7.0"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
+            text = "↔ CC AI 0.7.1"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
             contentDescription = "Segure e arraste para mover o painel"
         }
         header.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
@@ -707,7 +765,18 @@ class CaptureOverlayService : Service() {
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) { uiPrefs.edit().putInt("widthPercent",42+widthSlider.progress).apply() }
         })
-        button(settings, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado"; refreshPanel?.invoke(); root.post { clampPosition() } }
+        button(settings, "Replay: desligado") { b -> replayMode = !replayMode; replayGeneration++; rivalDeck=emptySet(); updateDeckContext(); arenaMap?.update(IntArray(48) { -1 }); b.text = if (replayMode) "Replay: ligado" else "Replay: desligado"; refreshPanel?.invoke(); root.post { clampPosition() } }
+        button(settings, "Contexto dos decks") {
+            val dialog=AlertDialog.Builder(this).setTitle("Contexto do replay")
+                .setItems(arrayOf("Seu deck (${ownDeck.size}/8)", "Deck rival (${rivalDeck.size}/8)", "Novo replay / limpar rival")) { _,which ->
+                    when(which) {
+                        0 -> selectReplayDeck(true)
+                        1 -> selectReplayDeck(false)
+                        2 -> { rivalDeck=emptySet(); replayGeneration++; updateDeckContext() }
+                    }
+                }.setNegativeButton("Fechar",null).create()
+            showTroopDialog(dialog)
+        }
         button(settings, "IA neural (replay)") {
             learning=false;frozen=null;controls?.visibility=View.GONE
             params.width=normalWidth

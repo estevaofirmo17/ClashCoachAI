@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
             textSize = 26f
         }
         status = TextView(this).apply {
-            text = "Versão 0.7.0 — análise neural de replays"
+            text = "Versão 0.7.1 — análise neural de replays"
             textSize = 16f
             setPadding(0, 24, 0, 24)
         }

@@ -11,13 +11,14 @@ public final class NeuralTracks {
         public final int id;
         public NeuralBoxes.Hit hit;
         public long lastSeen;
+        public int sightings=1;
         Track(int id,NeuralBoxes.Hit hit,long ts) {this.id=id;this.hit=hit;this.lastSeen=ts;}
     }
     private final List<Track> tracks = new ArrayList<>();
     private int nextId=1;
     public void reset(){tracks.clear();nextId=1;}
     public List<Track> update(List<NeuralBoxes.Hit> hits,long now) {
-        tracks.removeIf(t->now-t.lastSeen>3500);
+        tracks.removeIf(t->now-t.lastSeen>5500);
         List<Track> visible=new ArrayList<>();
         Set<Integer> used=new HashSet<>();
         for(NeuralBoxes.Hit hit:hits) {
@@ -30,7 +31,7 @@ public final class NeuralTracks {
                 if(d<=max && d<dist) {dist=d;best=t;}
             }
             if(best==null) {best=new Track(nextId++,hit,now);tracks.add(best);}
-            else {best.hit=hit;best.lastSeen=now;}
+            else {best.hit=hit;best.lastSeen=now;best.sightings++;}
             used.add(best.id);visible.add(best);
         }
         return visible;
