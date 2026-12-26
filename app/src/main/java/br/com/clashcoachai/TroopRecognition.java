@@ -9,7 +9,19 @@ public final class TroopRecognition {
     private TroopRecognition() {}
     public static final int GRID = 10;
     public static final int MIN_SIZE = 12, MAX_SIZE = 54;
-    public static final String[] NAMES = {"Pirotécnica", "Valquíria", "Princesa", "Goblins", "Tesla"};
+    // The first five IDs must retain their original order for v0.6.0 references.
+    public static final int MAX_LABELS = 256;
+    public static final String[] NAMES = {
+        "Pirotécnica", "Valquíria", "Princesa", "Goblins", "Tesla",
+        "Arqueiras", "Balão", "Bandida", "Bárbaros", "Bárbaros de Elite", "Bruxa",
+        "Bruxa Sombria", "Canhão", "Cavaleiro", "Corredor", "Dragão Bebê", "Dragão Infernal",
+        "Dragão Elétrico", "Esqueletos", "Exército de Esqueletos", "Executor", "Fantasma Real",
+        "Gigante", "Gigante Real", "Gigante Esqueleto", "Goblins Lanceiros", "Golem",
+        "Golem de Gelo", "Guardiões", "Lenhador", "Mago", "Mago de Gelo", "Mago Elétrico",
+        "Mega Cavaleiro", "Mega Servo", "Mineiro", "Mini P.E.K.K.A", "Morcegos",
+        "Mosqueteira", "P.E.K.K.A", "Príncipe", "Príncipe das Trevas", "Recrutas Reais",
+        "Servos", "Torre de Bombas", "Torre Inferno", "Torre de Goblins"
+    };
 
     public static final class Scene {
         public final int width, height;
@@ -40,7 +52,7 @@ public final class TroopRecognition {
             String[] parts=s.split(":");
             if(parts.length!=2+GRID*GRID) throw new IllegalArgumentException();
             int label=Integer.parseInt(parts[0]), size=Integer.parseInt(parts[1]);
-            if(label<0 || label>=NAMES.length || size<MIN_SIZE || size>MAX_SIZE) throw new IllegalArgumentException();
+            if(label<0 || label>=MAX_LABELS || size<MIN_SIZE || size>MAX_SIZE) throw new IllegalArgumentException();
             int[] p=new int[GRID*GRID];
             for(int i=0;i<p.length;i++) p[i]=Integer.parseInt(parts[i+2],16);
             return new Template(label,size,p);
@@ -54,7 +66,7 @@ public final class TroopRecognition {
     }
 
     public static Template learn(Scene s, int cx, int cy, int size, int label) {
-        if(label<0 || label>=NAMES.length || !s.valid(cx,cy,size)) return null;
+        if(label<0 || label>=MAX_LABELS || !s.valid(cx,cy,size)) return null;
         int[] offsets=offsets(s.width,size), p=new int[GRID*GRID];
         int base=(cy-size/2)*s.width+cx-size/2;
         int lo=255,hi=0,sum=0,edge=0;

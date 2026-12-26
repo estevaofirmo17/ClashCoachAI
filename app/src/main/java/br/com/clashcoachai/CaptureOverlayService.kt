@@ -1,5 +1,6 @@
 package br.com.clashcoachai
 
+import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -27,6 +28,7 @@ import android.view.WindowManager
 import android.widget.TextView
 import android.widget.LinearLayout
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageView
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -52,6 +54,9 @@ class CaptureOverlayService : Service() {
     @Volatile private var troopActive = false
     @Volatile private var troopEpoch = 0
     @Volatile private var troopRefs: List<TroopRecognition.Template> = emptyList()
+    @Volatile private var troopNames: List<String> = TroopRecognition.NAMES.toList()
+    private var troopBatchIndex = 0
+    private var activeTroopDialog: AlertDialog? = null
     private var troopTraining = false
     private var troopLatest: TroopRecognition.Scene? = null
     private var troopLatestAt = 0L
@@ -59,6 +64,61 @@ class CaptureOverlayService : Service() {
     private var lastTroopEpoch = -1
     private var troopText = "Aguardando a arena"
     private var troopView: TroopCalibrationView? = null
+
+    private fun normalizedTroopName(name: String): String =
+        java.text.Normalizer.normalize(name.trim(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "").replace(Regex("\\s+"), " ")
+            .lowercase(java.util.Locale.ROOT)
+
+    private fun loadTroopCatalog() {
+        val prefs = getSharedPreferences("troop_visual_refs_v1", MODE_PRIVATE)
+        val defaults = TroopRecognition.NAMES.toList()
+        val savedNames = runCatching {
+            val arr = org.json.JSONArray(prefs.getString("names", "[]") ?: "[]")
+            (0 until arr.length()).map { arr.getString(it) }
+        }.getOrDefault(emptyList())
+        // Do not reorder IDs; old references 0-4 keep exactly their old names.
+        troopNames = if (savedNames.size in 5..TroopRecognition.MAX_LABELS &&
+            savedNames.take(5) == defaults.take(5) && savedNames.all { it.isNotBlank() && it.length<=60 }) {
+            savedNames
+        } else defaults
+        if(savedNames != troopNames) {
+            val encoded=org.json.JSONArray()
+            troopNames.forEach { encoded.put(it) }
+            prefs.edit().putString("names",encoded.toString()).apply()
+        }
+        troopRefs = prefs.getString("templates", "").orEmpty().split("|").mapNotNull {
+            runCatching { TroopRecognition.Template.decode(it) }.getOrNull()
+        }.filter { it.label in troopNames.indices }
+            .groupBy { it.label }.values.flatMap { it.takeLast(2) }
+    }
+
+    private fun registerTroop(name: String): Int? {
+        val clean = name.trim().replace(Regex("\\s+"), " ")
+        if (clean.isEmpty() || clean.length>60) return null
+        val existing = troopNames.indexOfFirst { normalizedTroopName(it)==normalizedTroopName(clean) }
+        if(existing>=0) return existing
+        if(troopNames.size>=TroopRecognition.MAX_LABELS) return null
+        val updated = troopNames + clean
+        val encoded = org.json.JSONArray()
+        updated.forEach { encoded.put(it) }
+        // Save the catalog before saving any reference that points to a new ID.
+        if(!getSharedPreferences("troop_visual_refs_v1", MODE_PRIVATE).edit()
+                .putString("names", encoded.toString()).commit()) return null
+        troopNames = updated
+        return updated.lastIndex
+    }
+
+    private fun showTroopDialog(dialog: AlertDialog): Boolean {
+        activeTroopDialog?.dismiss()
+        return runCatching {
+            dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            dialog.setOnDismissListener { if(activeTroopDialog === dialog) activeTroopDialog=null }
+            dialog.show()
+            activeTroopDialog=dialog
+            true
+        }.getOrElse { false }
+    }
 
     private fun saveTroopRefs(refs: List<TroopRecognition.Template>) {
         troopRefs = refs.toList()
@@ -68,12 +128,19 @@ class CaptureOverlayService : Service() {
 
     private fun troopReport(scene: TroopRecognition.Scene, refs: List<TroopRecognition.Template>): String {
         if (refs.isEmpty()) return "Tropas: sem referências.\nAprenda uma tropa primeiro."
-        val hits = TroopRecognition.scan(scene, refs)
-        if (hits.isEmpty()) return "Nenhuma semelhança forte\nna área visível."
-        return hits.take(4).joinToString("\n") { hit ->
+        // Keep the analysis bounded as the user's library grows. Both samples
+        // of a given label are evaluated together, with rotating groups.
+        val batches=refs.groupBy { it.label }.values.toList().chunked(8)
+        val index=troopBatchIndex % batches.size
+        troopBatchIndex=(index+1)%batches.size
+        val hits = TroopRecognition.scan(scene, batches[index].flatten())
+        val batchText=if(batches.size>1) "Lote ${index+1}/${batches.size}\n" else ""
+        if (hits.isEmpty()) return batchText+"Nenhuma semelhança forte\nneste grupo de refs."
+        val names=troopNames
+        return batchText+hits.take(4).joinToString("\n") { hit ->
             val area = (if (hit.y < scene.height/2) "Sup." else "Inf.") +
                 (if (hit.x < scene.width/2) " E" else " D")
-            "${TroopRecognition.NAMES[hit.label]} · $area · ${hit.similarity}%"
+            "${names.getOrElse(hit.label) { "Tropa ${hit.label+1}" }} · $area · ${hit.similarity}%"
         }
     }
     private var windowManager: WindowManager? = null
@@ -186,6 +253,7 @@ class CaptureOverlayService : Service() {
                                 val now = SystemClock.elapsedRealtime()
                                 if (lastTroopEpoch != epoch || now-lastTroopScan >= 1400L) {
                                     val refs = troopRefs
+                                    if(lastTroopEpoch != epoch) troopBatchIndex=0
                                     troopResult = troopReport(scene, refs)
                                     lastTroopEpoch = epoch
                                     lastTroopScan = now
@@ -289,10 +357,7 @@ class CaptureOverlayService : Service() {
     }
     private fun showOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        troopRefs = getSharedPreferences("troop_visual_refs_v1", MODE_PRIVATE)
-            .getString("templates", "").orEmpty().split("|").mapNotNull {
-                runCatching { TroopRecognition.Template.decode(it) }.getOrNull()
-            }.takeLast(TroopRecognition.NAMES.size*2)
+        loadTroopCatalog()
         val panel = TextView(this).apply {
             text = "CLASH COACH AI\nCaptura ativa\nPreparando análise visual..."
             textSize = 11f
@@ -308,6 +373,7 @@ class CaptureOverlayService : Service() {
         }
         val density = resources.displayMetrics.density
         val uiPrefs = getSharedPreferences("overlay_ui", MODE_PRIVATE)
+        var normalOpacity=(30+uiPrefs.getInt("opacity",70).coerceIn(0,70))/100f
         var normalWidth = (resources.displayMetrics.widthPixels * uiPrefs.getInt("widthPercent", 48).coerceIn(42, 60) / 100f).toInt()
         val params = WindowManager.LayoutParams(
             normalWidth,
@@ -333,7 +399,7 @@ class CaptureOverlayService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(header)
         val handle = TextView(this).apply {
-            text = "↔ CC AI 0.6.0"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
+            text = "↔ CC AI 0.6.1"; textSize = 11f; setTextColor(-1); setPadding(6,6,6,6)
             contentDescription = "Segure e arraste para mover o painel"
         }
         header.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
@@ -404,6 +470,7 @@ class CaptureOverlayService : Service() {
         closeTroopTraining = {
             if (troopTraining) {
                 troopTraining = false
+                activeTroopDialog?.dismiss()
                 preview.showScene(null)
                 params.width = normalWidth
                 troopText = "Aguardando novo quadro"
@@ -431,11 +498,56 @@ class CaptureOverlayService : Service() {
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) {}
         })
-        button(troopGroup, "Tropa: "+TroopRecognition.NAMES[chosenTroop]) { b ->
-            chosenTroop=(chosenTroop+1)%TroopRecognition.NAMES.size
-            b.text="Tropa: "+TroopRecognition.NAMES[chosenTroop]
+        var chooser: Button? = null
+        fun selectTroop(index: Int) {
+            chosenTroop=index
+            chooser?.text="Tropa: "+troopNames[chosenTroop]
             troopStatus.text="Referências para esta tropa: ${troopRefs.count { it.label==chosenTroop }}/2"
         }
+        fun addTroop() {
+            val input=EditText(this).apply {
+                hint="Ex.: Valquíria Heroína"
+                setSingleLine(true)
+                inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                filters=arrayOf(android.text.InputFilter.LengthFilter(60))
+            }
+            val dialog=AlertDialog.Builder(this)
+                .setTitle("Cadastrar nova tropa")
+                .setMessage("Digite o nome da tropa, construção ou variante que você deseja reconhecer.")
+                .setView(input)
+                .setNegativeButton("Cancelar",null)
+                .setPositiveButton("Cadastrar",null)
+                .create()
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if(showTroopDialog(dialog)) {
+                dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+                input.requestFocus()
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val name=input.text.toString()
+                    val index=registerTroop(name)
+                    if(index==null) input.error="Informe um nome válido (até 60 caracteres) ou verifique o limite de 256 tipos."
+                    else { selectTroop(index); dialog.dismiss() }
+                }
+                input.postDelayed({
+                    if(dialog.isShowing && input.hasFocus())
+                        (getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                            ?.showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                },180L)
+            } else troopStatus.text="Não foi possível abrir o teclado. Verifique a permissão de janela flutuante."
+        }
+        chooser=button(troopGroup, "Tropa: "+troopNames[chosenTroop]) {
+            val ids=troopNames.indices.sortedBy { normalizedTroopName(troopNames[it]) }
+            val options=(listOf("+ Cadastrar nova tropa") + ids.map { troopNames[it] }).toTypedArray()
+            val dialog=AlertDialog.Builder(this)
+                .setTitle("Escolher tropa")
+                .setItems(options) { _, which ->
+                    if(which==0) addTroop() else selectTroop(ids[which-1])
+                }
+                .setNegativeButton("Fechar",null)
+                .create()
+            if(!showTroopDialog(dialog)) troopStatus.text="Não foi possível abrir a lista."
+        }
+        button(troopGroup, "+ Cadastrar nova tropa") { addTroop() }
         button(troopGroup, "Salvar referência de tropa") {
             val sample=preview.learn(chosenTroop)
             if(sample==null) {
@@ -444,14 +556,14 @@ class CaptureOverlayService : Service() {
                 val others=troopRefs.filter { it.label!=chosenTroop }
                 val same=(troopRefs.filter { it.label==chosenTroop }+sample).takeLast(2)
                 saveTroopRefs(others+same)
-                troopStatus.text="Salvo: ${TroopRecognition.NAMES[chosenTroop]} (${same.size}/2). Feche a calibração para testar."
+                troopStatus.text="Salvo: ${troopNames[chosenTroop]} (${same.size}/2). Feche a calibração para testar."
             }
         }
+        troopGroup.addView(troopStatus)
         button(troopGroup, "Limpar referências desta tropa") {
             saveTroopRefs(troopRefs.filter { it.label!=chosenTroop })
-            troopStatus.text="Referências de ${TroopRecognition.NAMES[chosenTroop]} apagadas."
+            troopStatus.text="Referências de ${troopNames[chosenTroop]} apagadas."
         }
-        troopGroup.addView(troopStatus)
         button(troopActions, "Congelar arena / aprender") {
             val scene=troopLatest
             if(!replayMode || scene==null || SystemClock.elapsedRealtime()-troopLatestAt>2500L) {
@@ -460,7 +572,7 @@ class CaptureOverlayService : Service() {
             } else {
                 troopTraining=true
                 preview.showScene(scene)
-                troopStatus.text="Toque no nome para trocar de tropa. Selecione a região e salve."
+                troopStatus.text="Escolha uma tropa da lista ou cadastre um nome novo. Selecione a região e salve."
                 params.width=minOf((350*density).toInt(),resources.displayMetrics.widthPixels)
                 refreshPanel?.invoke()
                 root.post { clampPosition() }
@@ -477,9 +589,11 @@ class CaptureOverlayService : Service() {
                 troopLatestAt=0L
                 if (active) troopText="Aguardando novo quadro"
             }
+            root.alpha=if(troopTraining) 1f else normalOpacity
+            root.setBackgroundColor(if(troopTraining) 0xFF17251F.toInt() else 0xEE17251F.toInt())
             if (!learning) panel.text = when(selectedTab) {
                 0 -> "Movimento na arena"
-                3 -> "Tropas · ${troopRefs.size}/10 refs.\n" +
+                3 -> "Tropas · ${troopRefs.map { it.label }.distinct().size} tipos · ${troopRefs.size} refs.\n" +
                     if (!replayMode) "Ative o replay nas opções." else "Semelhanças (experimental):\n$troopText"
                 else -> tabText[selectedTab]
             }
@@ -519,9 +633,9 @@ class CaptureOverlayService : Service() {
             refreshPanel?.invoke()
             root.post { clampPosition() }
         }
-        root.alpha=(30+opacity.progress)/100f
+        root.alpha=normalOpacity
         opacity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { root.alpha=(30+value)/100f }
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) { normalOpacity=(30+value)/100f; if(!troopTraining) root.alpha=normalOpacity }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) { prefs.edit().putInt("opacity",opacity.progress).apply() }
         })
@@ -604,6 +718,8 @@ class CaptureOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        activeTroopDialog?.dismiss()
+        activeTroopDialog=null
         troopActive=false
         troopEpoch++
         troopView?.showScene(null)
